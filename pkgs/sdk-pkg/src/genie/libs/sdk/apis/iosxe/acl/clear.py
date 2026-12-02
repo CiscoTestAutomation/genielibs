@@ -30,6 +30,29 @@ def clear_access_list_counters(device, option=''):
             "Could not clear access-list counters on {device}. Error:\n{error}".format(device=device, error=e)
         )
 
+
+def clear_ipv6_access_list(device, acl_name):
+    """Clear counters for an IPv6 access list.
+
+    Args:
+        device (`obj`): Device object
+        acl_name (`str`): IPv6 access-list name
+
+    Returns:
+        None
+
+    Raises:
+        SubCommandFailure
+    """
+    command = f'clear ipv6 access-list {acl_name}'
+    try:
+        device.execute(command)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f'Could not clear counters for IPv6 access-list {acl_name}. '
+            f'Error:\n{e}'
+        )
+
 def clear_ip_reflexive_list(device, option='*'):
     """ #clear ip reflexive-list ?
             *     Delete all reflexive ACLs

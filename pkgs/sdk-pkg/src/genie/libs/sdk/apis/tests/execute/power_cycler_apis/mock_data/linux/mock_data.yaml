@@ -34,16 +34,16 @@ execute:
     show version: ''
     term length 0: ''
     term width 0: ''
-    "socat UDP4-LISTEN:0,reuseaddr,fork UDP4:127.0.0.1:161 &": '[1] 2203984'
-    netstat -anp | grep 2203984/socat:
-      response: |
-        "
-        (Not all processes could be identified, non-owned process info
-        will not be shown, you would have to be root to see it all.)
+    ? 'command -v socat >/dev/null 2>&1 || echo "socat: command" "not found"; socat UDP4-LISTEN:0,reuseaddr,fork UDP4:127.0.0.1:161 </dev/null >/dev/null 2>&1 & printf "%s %s\n" 0123abcd "$!" > /tmp/genie-socat-0123abcd.pid'
+    : ''
+    cat /tmp/genie-socat-0123abcd.pid: '0123abcd 2203984'
+    ? 'tr ''\0'' '' '' </proc/2203984/cmdline; echo; netstat -anp 2>/dev/null | grep -w 2203984/socat'
+    : response: |
+        socat UDP4-LISTEN:0,reuseaddr,fork UDP4:127.0.0.1:161
         udp        0      0 0.0.0.0:34084           0.0.0.0:*                           2203984/socat
         unix  3      [ ]         DGRAM                    1156073825 2203984/socat
         unix  3      [ ]         DGRAM                    1156073826 2203984/socat
-        "
+    rm -f /tmp/genie-socat-0123abcd.pid: ''
     kill 2203984: ''
   prompt: '[proxyuser1@lab-lnx ~]$'
 send_line:

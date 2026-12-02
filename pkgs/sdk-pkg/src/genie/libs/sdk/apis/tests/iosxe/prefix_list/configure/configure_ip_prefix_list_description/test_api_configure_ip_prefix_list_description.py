@@ -1,35 +1,31 @@
-import os
 import unittest
-from pyats.topology import loader
-from genie.libs.sdk.apis.iosxe.prefix_list.configure import configure_ip_prefix_list_description
+from unittest import TestCase
+from unittest.mock import Mock
+
+from genie.libs.sdk.apis.iosxe.prefix_list.configure import (
+    configure_ip_prefix_list_description,
+)
 
 
-class TestConfigureIpPrefixListDescription(unittest.TestCase):
-
-    @classmethod
-    def setUpClass(self):
-        testbed = f"""
-        devices:
-          9300-24UX-1:
-            connections:
-              defaults:
-                class: unicon.Unicon
-              a:
-                command: mock_device_cli --os iosxe --mock_data_dir {os.path.dirname(__file__)}/mock_data --state connect
-                protocol: unknown
-            os: iosxe
-            platform: cat9k
-            type: c9300
-        """
-        self.testbed = loader.load(testbed)
-        self.device = self.testbed.devices['9300-24UX-1']
-        self.device.connect(
-            learn_hostname=True,
-            init_config_commands=[],
-            init_exec_commands=[]
-        )
+class TestConfigureIpPrefixListDescription(TestCase):
 
     def test_configure_ip_prefix_list_description(self):
-        result = configure_ip_prefix_list_description(self.device, 'bgp_prefix', 'this is bgp_prefix description')
-        expected_output = None
-        self.assertEqual(result, expected_output)
+        device = Mock()
+        device.configure.return_value = None
+
+        result = configure_ip_prefix_list_description(
+            device,
+            "bgp_prefix",
+            "this is bgp_prefix description",
+        )
+
+        self.assertIsNone(result)
+        expected_commands = (
+            "ip prefix-list bgp_prefix description this is "
+            "bgp_prefix description"
+        )
+        device.configure.assert_called_once_with(expected_commands)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -27,7 +27,8 @@ def health_core(device,
                 vrf=None,
                 archive=False,
                 delete_core=False,
-                health=True):
+                health=True,
+                remote_path_is_dir=None):
     '''Get the default directory of this device
 
         Args:
@@ -42,6 +43,10 @@ def health_core(device,
                                    Default to None
             remote_path (`str`): path with/without file on remote device
                                  Default to None
+            remote_path_is_dir (`bool`): whether ``remote_path`` is a remote
+                                         directory. Default to None. If
+                                         omitted, the copy API preserves its
+                                         legacy inference.
             remote_via (`str`) : specify connection to get ip
                                  Default to None
             protocol (`str`): protocol for copy. Default to scp
@@ -160,15 +165,21 @@ def health_core(device,
                     # if protocol is 'http', will use FileUtils only with local_path
                     # proxy of device will be detected automatically. if proxy,
                     # proxy will be used as remote_device
+                    copy_kwargs = {}
+                    if remote_path_is_dir is not None:
+                        copy_kwargs['remote_path_is_dir'] = (
+                            remote_path_is_dir)
                     if protocol == 'http':
                         output = device.api.copy_from_device(protocol=protocol,
                                                              remote_path=remote_path,
+                                                             **copy_kwargs,
                                                              local_path=local_path,
                                                              vrf=vrf)
                     else:
                         output = device.api.copy_from_device(protocol=protocol,
                                                              server=remote_device,
                                                              remote_path=remote_path,
+                                                             **copy_kwargs,
                                                              local_path=local_path,
                                                              vrf=vrf,
                                                              use_kstack=True,

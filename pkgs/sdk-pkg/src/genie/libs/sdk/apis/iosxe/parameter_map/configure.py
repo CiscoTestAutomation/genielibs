@@ -75,3 +75,50 @@ def unconfigure_parameter_map_type_inspect(
             f"Could not unconfigure parameter-map type inspect "
             f"{name}. Error:\n{e}"
         )
+
+
+def configure_parameter_map_type_regex(device, name, patterns):
+    """Configure a regex parameter-map with one or more patterns.
+
+    Args:
+        device (obj): Device to configure.
+        name (str): Parameter-map name.
+        patterns (str or list): Regex expression(s) without the ``pattern`` keyword.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If configuration fails.
+    """
+    if isinstance(patterns, str):
+        patterns = [patterns]
+    cmd = [f"parameter-map type regex {name}"]
+    cmd.extend(f"pattern {pattern}" for pattern in patterns)
+    try:
+        device.configure(cmd)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not configure regex parameter-map {name}. Error:\n{e}"
+        )
+
+
+def unconfigure_parameter_map_type_regex(device, name):
+    """Delete a regex parameter-map.
+
+    Args:
+        device (obj): Device to configure.
+        name (str): Parameter-map name to delete.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If configuration fails.
+    """
+    try:
+        device.configure(f"no parameter-map type regex {name}")
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not unconfigure regex parameter-map {name}. Error:\n{e}"
+        )

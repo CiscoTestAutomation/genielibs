@@ -78,6 +78,54 @@ class TestConfigureManagement(unittest.TestCase):
             interface='GigabitEthernet0/0'
         )
 
+    def test_explicit_svi_and_physical_port(self):
+        device = Mock()
+        device.management = {
+            'interface': 'Vlan11',
+            'physical_interface': 'GigabitEthernet1/11',
+            'switchport': 'access',
+            'vlan': 11,
+            'media_type': 'sfp',
+        }
+
+        configure_management(device, protocols=['ssh'])
+
+        self.assertEqual(device.api.configure_management_ip.call_args.kwargs['interface'], 'Vlan11')
+        device.api.configure_interface_switchport_access_vlan.assert_called_once_with(
+            interface='GigabitEthernet1/11', vlan=11, mode='access',
+        )
+        device.api.unshut_interface.assert_called_once_with(interface='GigabitEthernet1/11')
+        device.api.configure_dual_port_interface_media_type.assert_called_once_with(
+            interface='GigabitEthernet1/11', media_type='sfp',
+        )
+        device.api.configure_management_protocols.assert_called_once_with(
+            protocols=['ssh'], source_interface='Vlan11',
+        )
+
+    def test_invalid_svi_and_missing_port_fail_before_configuration(self):
+        device = Mock()
+        device.management = {}
+        for interface, error in (('Vlan12', 'does not match VLAN 11'),
+                                 ('Vlan11', 'physical management port')):
+            with self.subTest(interface=interface), self.assertRaisesRegex(ValueError, error):
+                configure_management(device, interface=interface, switchport='access', vlan=11)
+        device.api.configure_management_master_key.assert_not_called()
+
+    def test_conflicting_switchports_fail_before_configuration(self):
+        device = Mock()
+        device.management = {
+            'interface': 'GigabitEthernet1/11',
+            'physical_interface': 'GigabitEthernet1/12',
+            'vlan': 11,
+        }
+
+        for mode in ('access', 'trunk'):
+            with self.subTest(mode=mode):
+                with self.assertRaisesRegex(ValueError, 'must name the same switchport'):
+                    configure_management(device, switchport=mode)
+
+        device.api.configure_management_master_key.assert_not_called()
+
     @patch('genie.libs.sdk.apis.iosxe.management.configure.log')
     def test_configure_management_with_switchport_trunk(self, mock_log):
         """Test configure_management with switchport=trunk and vlan"""

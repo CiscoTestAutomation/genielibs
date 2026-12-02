@@ -338,3 +338,106 @@ def unconfigure_class_map_type_inspect(
             f"Could not unconfigure class-map type inspect "
             f"{class_map_name}. Error:\n{e}"
         )
+
+
+def configure_class_map_match_any(
+        device, class_name, class_match_type='match-all'):
+    """Configure a class-map with a standalone ``match any`` statement.
+
+    Args:
+        device ('obj'): Device object.
+        class_name ('str'): Class-map name.
+        class_match_type ('str', optional): Class-map match type. Defaults
+            to 'match-all'.
+
+    Raises:
+        SubCommandFailure: If configuration fails.
+    """
+    cmd = [
+        f"class-map {class_match_type} {class_name}",
+        "match any",
+    ]
+    try:
+        device.configure(cmd)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not configure class-map {class_name} with match any. "
+            f"Error:\n{e}"
+        )
+
+
+def configure_class_map_type_inspect_protocol(
+        device, class_map_name, protocol_type, match_rules, match_type="match-any"):
+    """Configure a protocol-specific L7 inspection class-map.
+
+    Args:
+        device (obj): Device to configure.
+        class_map_name (str): Class-map name.
+        protocol_type (str): Inspection subtype, such as smtp or imap.
+        match_rules (str or list): Match rule(s) without the leading ``match`` keyword.
+        match_type (str, optional): ``match-any`` or ``match-all``. Defaults to
+            ``match-any``.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If configuration fails.
+    """
+    if isinstance(match_rules, str):
+        match_rules = [match_rules]
+    cmd = [f"class-map type inspect {protocol_type} {match_type} {class_map_name}"]
+    cmd.extend(f"match {rule}" for rule in match_rules)
+    try:
+        device.configure(cmd)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not configure protocol-specific inspection class-map "
+            f"{class_map_name}. Error:\n{e}"
+        )
+
+
+def unconfigure_class_map_type_inspect_protocol(
+        device, class_map_name, protocol_type, match_rules=None,
+        match_type="match-any", remove_class_map=True):
+    """Remove rules from or delete a protocol-specific L7 class-map.
+
+    Args:
+        device (obj): Device to configure.
+        class_map_name (str): Class-map name.
+        protocol_type (str): Inspection subtype, such as smtp or imap.
+        match_rules (str or list, optional): Match rule(s) to remove. Defaults
+            to None.
+        match_type (str, optional): ``match-any`` or ``match-all``. Defaults to
+            ``match-any``.
+        remove_class_map (bool, optional): Delete the class-map after removing
+            rules. Defaults to True.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If configuration fails.
+    """
+    cmd = []
+    if match_rules is not None:
+        if isinstance(match_rules, str):
+            match_rules = [match_rules]
+        cmd.append(
+            f"class-map type inspect {protocol_type} {match_type} "
+            f"{class_map_name}"
+        )
+        cmd.extend(f"no match {rule}" for rule in match_rules)
+        cmd.append("exit")
+    if remove_class_map:
+        cmd.append(
+            f"no class-map type inspect {protocol_type} {match_type} "
+            f"{class_map_name}"
+        )
+    try:
+        device.configure(cmd)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not unconfigure protocol-specific inspection class-map "
+            f"{class_map_name}. Error:\n{e}"
+        )

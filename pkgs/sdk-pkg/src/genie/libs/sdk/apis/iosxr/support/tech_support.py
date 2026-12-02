@@ -15,7 +15,8 @@ def get_show_tech(device,
                   remote_server=None,
                   remote_path=None,
                   protocol='scp',
-                  timeout=600):
+                  timeout=600,
+                  return_filename=False):
     """ Collect show tech-support from the device.
 
     Args:
@@ -27,9 +28,12 @@ def get_show_tech(device,
         remote_path (str): path to save the file to on the server
         protocol (str): protocol to use to copy (default: scp)
         timeout (int): timeout to copy file (default: 600s)
+        return_filename (bool): Return the copied filename instead of True
+            on success (default: False)
 
     Returns
-        True on success, False on failure
+        True on success by default, copied filename when return_filename is
+        True, or False on failure
 
     The filename is based the prefix + show_tech + timestamp.
 
@@ -64,10 +68,7 @@ def get_show_tech(device,
     """
     log.info('Getting show tech-support')
 
-    if prefix and prefix[-1] != '_':
-        prefix += '_'
-    else:
-        prefix = device.name + '_'
+    prefix = f"{prefix.rstrip('_')}_" if prefix else f'{device.name}_'
 
     # Capture show tech to flash
     try:
@@ -108,10 +109,106 @@ def get_show_tech(device,
 
     else:
 
-        if device.api.copy_from_device(local_path=filename, remote_path=remote_path):
+        copied_filename = device.api.copy_from_device(
+            local_path=filename, remote_path=remote_path,
+            protocol=protocol, timeout=timeout,
+            return_filename=return_filename)
+        if copied_filename:
             device.execute('delete {}'.format(filename), reply=delete_dialog)
         else:
             log.error('Failed to copy show tech, keeping file on filesystem')
+            return False
+
+    if not return_filename:
+        return True
+    return (copied_filename if remote_server is None
+            else os.path.basename(filename))
+
+
+def get_snapshot(device,
+                 prefix='',
+                 snapshot_command='snapshot collect',
+                 remote_server=None,
+                 remote_path=None,
+                 protocol='scp',
+                 timeout=600):
+    """ Collect snapshot from the device.
+
+    Args:
+        device (obj): Device object (optional)
+        prefix (str): filename prefix (optional)
+        snapshot_command (str): command to execute (default: run snapshot collect)'
+        remote_server (str): server name in testbed file
+        remote_path (str): path to save the file to on the server
+        protocol (str): protocol to use to copy (default: scp)
+        timeout (int): timeout to copy file (default: 600s)
+
+    Returns
+        True on success, False on failure
+    """
+
+    log.info('Getting snapshot')
+
+    # Validate arguments before collecting so we do not run the snapshot
+    # command on the device when it cannot be uploaded.
+    if remote_server is not None and remote_path is None:
+        log.error('remote_path should be specified when remote_server is set')
+        return False
+
+    prefix = f"{prefix.rstrip('_')}_" if prefix else f'{device.name}_'
+
+    # Capture snapshot
+    try:
+        output = device.execute(snapshot_command, timeout=timeout)
+    except Exception:
+        log.exception('Failed to collect snapshot')
+        return False
+
+    m = re.search(r'Output: +/?(\S+)', output)
+    if m:
+        filename = m.group(1)
+    else:
+        log.error('Could not find archive filename')
+        return False
+
+    delete_dialog = Dialog([
+        [r'Delete .*\[confirm\]\s*$', 'sendline()', None, True, False]
+    ])
+
+    prefixed_basename = f'{prefix}{os.path.basename(filename)}'
+
+    if remote_server is not None:
+        try:
+            fu_device = FileUtils.from_device(device)
+
+            fu_device.copyfile(source=filename,
+                               destination='{proto}://{host}{path}/{fname}'.format(
+                                   proto=protocol,
+                                   host=remote_server,
+                                   path=remote_path,
+                                   fname=prefixed_basename
+                               ),
+                               timeout_seconds=timeout, device=device)
+            device.execute('delete {}'.format(filename), reply=delete_dialog)
+        except Exception:
+            log.error('Failed to copy snapshot, keeping file on filesystem')
+            return False
+
+    else:
+        local_destination = (os.path.join(remote_path, prefixed_basename)
+                             if remote_path is not None else prefixed_basename)
+        try:
+            copied_filename = device.api.copy_from_device(
+                local_path=filename,
+                remote_path=local_destination,
+                protocol=protocol,
+                timeout=timeout)
+            if not copied_filename:
+                log.error('Failed to copy snapshot, keeping file on filesystem')
+                return False
+            device.execute('delete {}'.format(filename), reply=delete_dialog)
+        except Exception:
+            log.exception('Failed to copy snapshot, keeping file on filesystem')
             return False
 
     return True

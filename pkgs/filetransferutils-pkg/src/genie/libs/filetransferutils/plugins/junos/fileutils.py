@@ -57,7 +57,7 @@ class FileUtils(FileUtilsDeviceBase):
             source = source.replace(auth, username, 1)
         cmd = 'file copy {s} {d}'.format(s=source, d=destination)
 
-        super().copyfile(source=source, destination=destination,
+        return super().copyfile(source=source, destination=destination,
                          timeout_seconds=timeout_seconds, cmd=cmd,
                          used_server=used_server, *args, **kwargs)
 

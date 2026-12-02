@@ -1,35 +1,16 @@
-import os
-import unittest
-from pyats.topology import loader
-from genie.libs.sdk.apis.iosxe.flow.execute import execute_monitor_capture_clear
+from unittest import TestCase
+from unittest.mock import Mock
+
+from genie.libs.sdk.apis.iosxe.flow.execute import (
+    execute_monitor_capture_clear,
+)
 
 
-class TestExecuteMonitorCaptureClear(unittest.TestCase):
-
-    @classmethod
-    def setUpClass(self):
-        testbed = f"""
-        devices:
-          PREG_IFD_CFD_TB1_GRYPHON_SA:
-            connections:
-              defaults:
-                class: unicon.Unicon
-              a:
-                command: mock_device_cli --os iosxe --mock_data_dir {os.path.dirname(__file__)}/mock_data --state connect
-                protocol: unknown
-            os: iosxe
-            platform: cat9k
-            type: C9500-24Y4C
-        """
-        self.testbed = loader.load(testbed)
-        self.device = self.testbed.devices['PREG_IFD_CFD_TB1_GRYPHON_SA']
-        self.device.connect(
-            learn_hostname=True,
-            init_config_commands=[],
-            init_exec_commands=[]
-        )
+class TestExecuteMonitorCaptureClear(TestCase):
 
     def test_execute_monitor_capture_clear(self):
-        result = execute_monitor_capture_clear(self.device, 'test')
-        expected_output = None
-        self.assertEqual(result, expected_output)
+        device = Mock()
+        result = execute_monitor_capture_clear(device, 'test')
+
+        self.assertIsNone(result)
+        device.execute.assert_called_once_with('monitor capture test clear')

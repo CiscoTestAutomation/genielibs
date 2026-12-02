@@ -41,6 +41,7 @@ from genie.libs.clean.utils import (
 )
 from genie.libs.clean.exception import FailedToBootException
 from genie.libs.clean.stages.image_handler import normalize_image_paths
+from genie.libs.filetransferutils.exceptions import TimeLimitExceededOnFileTransfer
 from genie.metaparser.util.exceptions import SchemaEmptyParserError
 
 # Unicon
@@ -1219,12 +1220,6 @@ class InstallImage(BaseStage):
                     )
                 step.failed(reason, from_exception=exception)
 
-            install_success_detected = False
-
-            def install_image_succeeded(spawn, context):
-                nonlocal install_success_detected
-                install_success_detected = True
-
             install_add_one_shot_dialog = Dialog([
                 Statement(
                     pattern=r".*Press Quit\(q\) to exit, you may save "
@@ -1285,12 +1280,6 @@ class InstallImage(BaseStage):
                     pattern=r".*FAILED: Install Operation failed as one or more package file\(s\) for running image is not present in the device",
                     action=install_image_failing,
                     args={'device': device, 'step': step},
-                    loop_continue=False,
-                    continue_timer=False,
-                ),
-                Statement(
-                    pattern=r".*SUCCESS:\s+install_add_activate(_issu)?_commit.*",
-                    action=install_image_succeeded,
                     loop_continue=False,
                     continue_timer=False,
                 ),
@@ -1369,7 +1358,11 @@ class InstallImage(BaseStage):
                         timeout=install_timeout,
                     )
 
-                    if not output and not install_success_detected:
+                    if install_success_re.search(output or ''):
+                        log.info(
+                            "Install command reported success. "
+                            "Continuing with reload handling.")
+                    elif not output:
                         log.error("Installation command finished but no output found")
                         step.failed("Failed to install the image: Empty output from install command")
                     break  # Success, exit the retry loop
@@ -3246,6 +3239,47 @@ class CopyToDevice(BaseStage):
     # ==============================
     exec_order = ["copy_to_device"]
 
+    def _copy_image_file(
+        self,
+        device,
+        source_path,
+        local_path,
+        protocol,
+        server,
+        file_utils,
+        vrf,
+        timeout,
+        compact,
+        use_kstack,
+        interface,
+        overwrite,
+        prompt_recovery,
+        shell,
+        remote_path=None,
+        **kwargs,
+    ):
+        """Copy one image file to the device.
+
+        This method is the platform-specific extension point for preparing the
+        remote source path. ``source_path`` remains the canonical path used by
+        the stage for size checks, stability checks, and history.
+        """
+        return device.api.copy_to_device(
+            protocol=protocol,
+            server=file_utils.get_hostname(server) if server else None,
+            remote_path=remote_path or source_path,
+            local_path=local_path,
+            vrf=vrf,
+            timeout=timeout,
+            compact=compact,
+            use_kstack=use_kstack,
+            interface=interface,
+            overwrite=overwrite,
+            prompt_recovery=prompt_recovery,
+            shell=shell,
+            **kwargs,
+        )
+
     def copy_to_device(
         self,
         steps,
@@ -3303,7 +3337,8 @@ class CopyToDevice(BaseStage):
             # Get args
             server = origin.get("hostname")
 
-            image_files = origin.get("files", [])
+            source_files = origin.get("files", [])
+            image_files = source_files
 
             # check for smu images in image files, defaults to False
             smu_in_image_files = False
@@ -3317,8 +3352,7 @@ class CopyToDevice(BaseStage):
 
                 string_to_remove = file_utils.get_server_block(server).get(
                     "path", "")
-                image_files = remove_string_from_image(images=origin.get(
-                    "files", []),
+                image_files = remove_string_from_image(images=source_files,
                                                        string=string_to_remove)
 
             # Set active node destination directory
@@ -3503,6 +3537,7 @@ class CopyToDevice(BaseStage):
 
             # Loop over all image files provided by user
             for index, file in enumerate(image_files):
+                source_file = source_files[index]
                 # Init
                 files_to_copy = {}
                 unknown_size = False
@@ -3592,16 +3627,16 @@ class CopyToDevice(BaseStage):
                         with super_step.start(
                                 f"Get filesize of '{file}'") as step:
                             try:
-                                file_size = os.stat(file).st_size
+                                file_size = os.stat(source_file).st_size
                             except Exception as error:
                                 log.warning(
-                                    "Unable to get filesize for local file '{}': {}".format(file, error)
+                                    "Unable to get filesize for local file '{}': {}".format(source_file, error)
                                 )
 
                             if file_size is not None:
                                 step.passed(
                                     "Verified filesize of local file '{}' to be {} bytes"
-                                    .format(file, file_size))
+                                    .format(source_file, file_size))
                             elif server:
                                 log.info("Get filesize of '{}' on remote server '{}'".format(file, server))
                                 try:
@@ -3658,9 +3693,10 @@ class CopyToDevice(BaseStage):
                                     "Check if file '{}' exists on device {} {}"
                                     .format(dest_file_path, device.name,
                                             dest)) as step:
-                                # Execute 'dir' before copying image files
+                                # Execute 'dir' before copying image files.
+                                # Give large listings time to report free space.
                                 dir_before = device.execute(
-                                    "dir {}".format(dest))
+                                    "dir {}".format(dest), timeout=self.TIMEOUT)
 
                                 # Check if file exists
                                 try:
@@ -3687,6 +3723,7 @@ class CopyToDevice(BaseStage):
                                             "size": file_size,
                                             "dest_path": dest_file_path,
                                             "exist": exist,
+                                            "source_path": source_file,
                                         }
                                     }
                                     files_to_copy.update(file_copy_info)
@@ -3893,27 +3930,26 @@ class CopyToDevice(BaseStage):
                                             self.history[
                                                 "CopyToDevice"].parameters[
                                                     "image_mapping"][
-                                                        file] = renamed_local_path
+                                                        source_file] = renamed_local_path
 
                                             try:
-                                                res = device.api.copy_to_device(
+                                                res = self._copy_image_file(
+                                                    device=device,
+                                                    source_path=file_data[
+                                                        "source_path"],
+                                                    local_path=renamed_local_path,
                                                     protocol=protocol,
-                                                    server=(
-                                                        file_utils.
-                                                        get_hostname(server)
-                                                        if server else None),
-                                                    remote_path=file,
-                                                    local_path=
-                                                    renamed_local_path,
+                                                    server=server,
+                                                    file_utils=file_utils,
                                                     vrf=vrf,
                                                     timeout=timeout,
                                                     compact=compact,
                                                     use_kstack=use_kstack,
                                                     interface=interface,
                                                     overwrite=overwrite,
-                                                    prompt_recovery=
-                                                    prompt_recovery,
+                                                    prompt_recovery=prompt_recovery,
                                                     shell=shell,
+                                                    remote_path=file,
                                                     **kwargs,
                                                 )
                                                 if not res:
@@ -3921,6 +3957,9 @@ class CopyToDevice(BaseStage):
                                                         "Failed to copy file to device"
                                                     )
                                             except Exception as e:
+                                                reason = (
+                                                    str(e) if isinstance(e, TimeLimitExceededOnFileTransfer)
+                                                    else type(e).__name__)
                                                 # Retry attempt if user specified
                                                 if i < copy_attempts:
                                                     log.warning(
@@ -3928,7 +3967,7 @@ class CopyToDevice(BaseStage):
                                                         .format(
                                                             i, file,
                                                             device.name, dest,
-                                                            e))
+                                                            reason))
                                                     log.info(
                                                         "Sleeping for {} seconds before retrying"
                                                         .format(
@@ -3938,32 +3977,29 @@ class CopyToDevice(BaseStage):
                                                         copy_attempts_sleep)
                                                     continue
                                                 else:
-                                                    log.error(str(e))
+                                                    log.error(reason)
                                                     step.failed(
                                                         "Failed to copy image '{}' to '{}' on device"
-                                                        " '{}'\n".format(
-                                                            file, dest,
-                                                            device.name), )
+                                                        " '{}': {}".format(file, dest, device.name, reason))
                                         else:
                                             try:
-                                                res = device.api.copy_to_device(
+                                                res = self._copy_image_file(
+                                                    device=device,
+                                                    source_path=file_data[
+                                                        "source_path"],
+                                                    local_path=file_data["dest_path"],
                                                     protocol=protocol,
-                                                    server=(
-                                                        file_utils.
-                                                        get_hostname(server)
-                                                        if server else None),
-                                                    remote_path=file,
-                                                    local_path=file_data[
-                                                        "dest_path"],
+                                                    server=server,
+                                                    file_utils=file_utils,
                                                     vrf=vrf,
                                                     timeout=timeout,
                                                     compact=compact,
                                                     use_kstack=use_kstack,
                                                     interface=interface,
                                                     overwrite=overwrite,
-                                                    prompt_recovery=
-                                                    prompt_recovery,
+                                                    prompt_recovery=prompt_recovery,
                                                     shell=shell,
+                                                    remote_path=file,
                                                     **kwargs,
                                                 )
                                                 if not res:
@@ -3971,6 +4007,9 @@ class CopyToDevice(BaseStage):
                                                         "Failed to copy file to device"
                                                     )
                                             except Exception as e:
+                                                reason = (
+                                                    str(e) if isinstance(e, TimeLimitExceededOnFileTransfer)
+                                                    else type(e).__name__)
                                                 # Retry attempt if user specified
                                                 if i < copy_attempts:
                                                     log.warning(
@@ -3978,7 +4017,7 @@ class CopyToDevice(BaseStage):
                                                         .format(
                                                             i, file,
                                                             device.name, dest,
-                                                            e))
+                                                            reason))
                                                     log.info(
                                                         "Sleeping for {} seconds before retrying"
                                                         .format(
@@ -3988,12 +4027,10 @@ class CopyToDevice(BaseStage):
                                                         copy_attempts_sleep)
                                                     continue
                                                 else:
-                                                    log.error(str(e))
+                                                    log.error(reason)
                                                     step.failed(
                                                         "Failed to copy image '{}' to '{}' on device"
-                                                        " '{}'\n".format(
-                                                            file, dest,
-                                                            device.name), )
+                                                        " '{}': {}".format(file, dest, device.name, reason))
 
                                         log.info(
                                             "File {} has been copied to {} on device {}"
@@ -4009,9 +4046,9 @@ class CopyToDevice(BaseStage):
 
                                     if unique_file_name or unique_number or rename_images:
                                         history.update(
-                                            {file: renamed_file_data})
+                                            {source_file: renamed_file_data})
                                     else:
-                                        history.update({file: file_data})
+                                        history.update({source_file: file_data})
 
                         if skip_base_image_copy:
                             with super_step.start(
@@ -4032,9 +4069,9 @@ class CopyToDevice(BaseStage):
                                         "skipping verification steps".format(
                                             device.name, dest))
 
-                                # Execute 'dir' after copying image files
+                                # Execute 'dir' with the same timeout to verify the copy.
                                 dir_after = device.execute(
-                                    "dir {}".format(dest))
+                                    "dir {}".format(dest), timeout=self.TIMEOUT)
 
                                 for name, image_data in (
                                         self.history["CopyToDevice"].
@@ -4718,6 +4755,12 @@ class SetControllerMode(BaseStage):
             via when available, then falls back to normal pyATS connection
             selection.
 
+        connection_timeout (int, optional): timeout for each internal reconnect.
+            Defaults to 600 seconds.
+
+        prompt_recovery (bool, optional): recover a silent console during
+            internal reconnects. Defaults to True.
+
         delete_inactive_versions (bool, optional): delete non active version after
             changing image. Defaults to True
 
@@ -4736,6 +4779,8 @@ class SetControllerMode(BaseStage):
     MODE = "enable"
     RELOAD_TIMEOUT = 600
     VIA = None
+    CONNECTION_TIMEOUT = 600
+    PROMPT_RECOVERY = True
     DELETE_INACTIVE_VERSIONS = True
 
     # ============
@@ -4745,6 +4790,8 @@ class SetControllerMode(BaseStage):
         Optional("mode"): str,
         Optional("reload_timeout"): int,
         Optional("via"): str,
+        Optional("connection_timeout"): int,
+        Optional("prompt_recovery"): bool,
         Optional("delete_inactive_versions"): bool,
     }
 
@@ -4763,7 +4810,9 @@ class SetControllerMode(BaseStage):
                             mode=MODE,
                             reload_timeout=RELOAD_TIMEOUT,
                             via=VIA,
-                            testbed_config=None):
+                            testbed_config=None,
+                            connection_timeout=CONNECTION_TIMEOUT,
+                            prompt_recovery=PROMPT_RECOVERY):
 
         # Check if we're already in the desired mode
         version_data = device.parse("show version")
@@ -4791,7 +4840,10 @@ class SetControllerMode(BaseStage):
             if device.connected:
                 device.destroy_all()
 
-            connect_kwargs = {}
+            connect_kwargs = {
+                "connection_timeout": connection_timeout,
+                "prompt_recovery": prompt_recovery,
+            }
             if reconnect_via:
                 connect_kwargs["via"] = reconnect_via
 
@@ -4925,7 +4977,8 @@ class SetControllerMode(BaseStage):
 
     def confirm_and_set_default(
             self, steps, device, mode=MODE, via=VIA,
-            testbed_config=None):
+            testbed_config=None, connection_timeout=CONNECTION_TIMEOUT,
+            prompt_recovery=PROMPT_RECOVERY):
         """Reconnect after the mode transition and verify the resulting mode.
 
         When supplied by the Clean worker, ``testbed_config`` receives the
@@ -4940,11 +4993,16 @@ class SetControllerMode(BaseStage):
                 current default connection's path.
             testbed_config: Optional collector for publishing the learned
                 post-transition platform to the parent process.
+            connection_timeout: Timeout for the internal reconnect.
+            prompt_recovery: Whether to recover a silent console.
         """
 
         with steps.start("upgrade-confirm and set-default") as step:
             reconnect_via = self._get_reconnect_via(device, via)
-            connect_kwargs = {}
+            connect_kwargs = {
+                "connection_timeout": connection_timeout,
+                "prompt_recovery": prompt_recovery,
+            }
             if reconnect_via:
                 connect_kwargs["via"] = reconnect_via
 

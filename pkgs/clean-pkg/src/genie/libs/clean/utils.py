@@ -460,7 +460,8 @@ def validate_clean(clean_file, testbed_file, lint=True):
     sections_to_ignore = [
         'images',
         'order',
-        'image_management'
+        'image_management',
+        'health_checks'
     ]
 
     base_schema = {
@@ -537,11 +538,13 @@ def validate_clean(clean_file, testbed_file, lint=True):
         exceptions.append(e)
 
     from genie.libs.clean.recovery import recovery_processor
+    from genie.libs.clean.health import HEALTH_CHECKS_SCHEMA
 
     for dev in clean_dict.get('devices', {}):
         schema = base_schema.setdefault('devices', {}).setdefault(dev, {})
         schema.update({Optional('order'): list})
         schema.update({Optional('device_recovery'): dict})
+        schema.update({Optional('health_checks'): HEALTH_CHECKS_SCHEMA})
         schema.update({Optional('images'): Or(list, dict)})
         schema.update({Optional('image_management'): dict})
 

@@ -708,6 +708,7 @@ copy_to_linux:
                             if server_from:
                                 server_from_obj.api.copy_from_device(
                                     remote_path=file_data['dest_path'],
+                                    remote_path_is_dir=False,
                                     local_path=file,
                                     server=fu.get_hostname(
                                         destination_hostname),
@@ -4208,7 +4209,15 @@ configure_management:
 
         vrf (str, optional): VRF to use for management interface
 
-        interface (str, optional): Management interface to use
+        interface (str, optional): Layer 3 management interface
+
+        physical_interface (str, optional): Port connected to the management network
+
+        switchport (str, optional): Management port mode, access, trunk, or 'no'
+
+        vlan (int or str, optional): VLAN ID for access or trunk mode
+
+        media_type (str, optional): Physical management port media type
 
         routes ('dict', optional):
            ipv4 (list of 'dict'): ipv4 routes
@@ -4233,7 +4242,10 @@ configure_management:
 Example
 -------
 configure_management:
-    vrf: Mgmt-vrf
+    interface: Vlan11
+    physical_interface: GigabitEthernet1/11
+    switchport: access
+    vlan: 11
 
 """
     # =================
@@ -4258,6 +4270,10 @@ configure_management:
         },
         Optional('vrf'): str,
         Optional('interface'): str,
+        Optional('physical_interface'): str,
+        Optional('switchport'): str,
+        Optional('vlan'): Or(int, str),
+        Optional('media_type'): str,
         Optional('routes'): {
             Optional('ipv4'): ListOf({
                 'subnet': str,
@@ -4305,7 +4321,7 @@ configure_management:
 
             config_kwargs["set_hostname"] = set_hostname
 
-            if hasattr(device, "management") and device.management:
+            if getattr(device, "management", {}):
                 device.api.configure_management(**config_kwargs)
                 log.info(
                     f"Waiting {config_stable_time} seconds for the configuration to be applied"
@@ -4316,14 +4332,7 @@ configure_management:
 
     def check_management_interface_status(self, steps, device, **kwargs):
         """Check if the management interface is up and running."""
-        management = getattr(device, "management", {})
-        config_kwargs = {
-            k: v
-            for k, v in kwargs.items()
-            if k in [k.schema for k in self.schema.keys()]
-        }
-        interface = config_kwargs.get("interface") or management.get(
-            "interface")
+        interface = device.api.get_management_interface_settings_from_testbed(**kwargs)["interface"]
 
         with steps.start("Check management interface status") as step:
             try:
@@ -4373,8 +4382,7 @@ configure_management:
             ip6_address = config_kwargs.get("address",
                                             {}).get("ipv6") or management.get(
                                                 "address", {}).get("ipv6")
-            interface = config_kwargs.get("interface") or management.get(
-                "interface")
+            interface = device.api.get_management_interface_settings_from_testbed(**config_kwargs)["interface"]
 
             vrf = config_kwargs.get("vrf") or management.get("vrf")
 
@@ -4418,6 +4426,7 @@ class ConfigureInterfaces(BaseStage):
 
     This stages uses genie Conf objects and build_config() API to configure
     interfaces on devices.
+    The stage is skipped when no configuration is generated.
 
 Stage Schema
 ------------
@@ -4536,8 +4545,10 @@ configure_interfaces:
             ) + configuration_lines
 
         # Configure all interfaces
-        if configuration_lines:
-            self._apply_configuration_lines(device, configuration_lines)
+        if not any(line.strip() for line in configuration_lines):
+            self.skipped('No interface configuration to apply')
+
+        self._apply_configuration_lines(device, configuration_lines)
 
     def _apply_configuration_lines(self, device, configuration_lines):
         """Apply a list of configuration lines to the device.

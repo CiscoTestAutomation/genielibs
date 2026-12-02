@@ -51,7 +51,8 @@ from genie.conf.base import Device
 from genie.utils import Dq
 from genie.libs.sdk.libs.utils.normalize import merge_dict
 from genie.libs.sdk.libs.utils.utils import connect_to_device, get_terminal_server, get_lines, ensure_connection, get_speed, \
-                                            device_connection_provider_connect, verify_device_connection
+                                            device_connection_provider_connect, verify_device_connection, \
+                                            stop_proxy_relay
 from genie.libs.sdk.powercycler import powercyclers
 from genie.libs.sdk.powercycler.base import PowerCycler
 from genie.libs.sdk.apis.server_route_lookup import (
@@ -60,6 +61,7 @@ from genie.libs.sdk.apis.server_route_lookup import (
 from genie.metaparser.util.exceptions import SchemaEmptyParserError
 from genie.libs.filetransferutils import FileServer
 from genie.libs.filetransferutils.bases.fileutils import redact_url_credentials
+from genie.libs.filetransferutils.exceptions import TimeLimitExceededOnFileTransfer
 
 # unicon
 from unicon.eal.dialogs import Dialog, Statement
@@ -1897,27 +1899,35 @@ class _ProxyPathError(RuntimeError):
 
 
 def _copy_endpoint_authority(endpoint, protocol, local_port):
-    """Create any proxy relay and return the shared URL authority endpoint."""
-    proxy_port = None
+    """Create any proxy relay and return the URL authority and relay identity."""
+    proxy_port = relay = None
     proxy_dev = endpoint['proxy_device']
     if proxy_dev:
         log.info('Setting up port relay via proxy')
+        relay_target = {
+            'remote_ip': endpoint['local_ip'],
+            'remote_port': local_port,
+            'protocol': _socat_protocol(protocol, endpoint['local_ip']),
+        }
         try:
-            proxy_port = proxy_dev.api.socat_relay(
-                remote_ip=endpoint['local_ip'], remote_port=local_port,
-                protocol=_socat_protocol(protocol, endpoint['local_ip']))
+            started = proxy_dev.api.start_socat_relay(**relay_target)
         except Exception as exc:
             raise _ProxyPathError(f'proxy relay failed: {exc}') from exc
+        if started:
+            proxy_port, relay_pid = started
+            relay = dict(relay_target, socat_pid=relay_pid)
         if not proxy_port:
             raise _ProxyPathError(
                 'proxy relay failed: no relay port was returned')
     if not endpoint['mgmt_src_ip']:
+        stop_proxy_relay(proxy_dev, relay)
         raise RuntimeError(
             'Unable to determine management IP address for file transfer')
-    return '{}:{}'.format(
+    authority = '{}:{}'.format(
         _url_authority_host(endpoint['mgmt_src_ip']),
         proxy_port if proxy_dev else local_port,
     )
+    return authority, relay
 
 
 def _copy_with_runtime_proxy_retry(device, endpoint_kwargs, operation):
@@ -1972,7 +1982,10 @@ def copy_to_device(device,
         remote_path (str): remote file path on the server
         local_path (str): local file path to copy to on the device (default: flash:)
         server (str): hostname or address of the server (default: None)
-        protocol(str): file transfer protocol to be used (default: None)
+        protocol(str): file transfer protocol (https, http, scp, ftp, tftp, etc.).
+                       Defaults to the server protocol, or locally to HTTPS on
+                       IOSXE and SCP on other operating systems. Explicit HTTP
+                       remains supported.
         vrf (str): vrf to use (optional)
         timeout(int): timeout value in seconds, default 300
         compact(bool): compress image option for n9k, defaults False
@@ -1985,11 +1998,17 @@ def copy_to_device(device,
         port (int): optional server port for HTTP(S) transfers
 
     Returns:
-        (str, None): console output if successful, None if not
+        The underlying copy implementation's result, normally console output
+        on success.
 
-    If the server is not specified, a HTTP server will be spawned
-    on the local system and serve the directory of the file
-    specified via remote_path and the copy operation will use http.
+    Raises:
+        TimeLimitExceededOnFileTransfer: A device CLI copy command timed out. The
+            error identifies the credential-redacted command and timeout.
+        Exception: A file copy failed. Errors from local file transfers are
+            raised instead of returning ``None``.
+
+    If the server is not specified, a temporary server using the selected
+    protocol will serve the directory specified via remote_path locally.
 
     If the device is connected via CLI proxy (unix jump host) and the proxy has
     'socat' installed, the transfer will be done via the proxy automatically.
@@ -2005,6 +2024,8 @@ def copy_to_device(device,
 
         # re-instantiate FileUtils object now we have protocol
         fu = FileUtils.from_device(device, protocol=protocol)
+        log.info('Using FileUtils %s for copy_to_device with protocol %s',
+                 fu, protocol)
 
         if vrf is not None:
             server = fu.get_hostname(server, device, vrf=vrf)
@@ -2039,13 +2060,12 @@ def copy_to_device(device,
             copy_context = (
                 "Failed to copy remote file '{}' to '{}' on device '{}' "
                 "using protocol '{}' from server '{}' with timeout {} seconds"
-                .format(remote_path,
-                        local_path,
-                        device.name,
-                        protocol,
-                        server,
-                        timeout))
-            log.exception(f'{copy_context}: {e}')
+                .format(redact_url_credentials(str(remote_path)).split('?')[0].split('#')[0],
+                        redact_url_credentials(str(local_path)).split('?')[0].split('#')[0],
+                        device.name, protocol,
+                        redact_url_credentials(str(server)).split('?')[0].split('#')[0], timeout))
+            log.error('%s: %s', copy_context,
+                      str(e) if isinstance(e, TimeLimitExceededOnFileTransfer) else type(e).__name__)
 
             if compact or use_kstack:
                 log.info("Failed to copy with compact/use-kstack option, "
@@ -2060,10 +2080,7 @@ def copy_to_device(device,
     remote_path_parent = str(pathlib.PurePath(remote_path).parent)
     remote_filename = pathlib.PurePath(remote_path).name
 
-    protocol = protocol or 'scp'
-    # TODO: Remove once https is supported in FileServer
-    if protocol == 'https':
-        protocol = 'http'
+    protocol = protocol or ('https' if device.os == 'iosxe' else 'scp')
 
     # Re-instantiate FileUtils so it loads the correct implementation
     fu = FileUtils.from_device(device, protocol=protocol)
@@ -2074,36 +2091,392 @@ def copy_to_device(device,
                         path=remote_path_parent,
                         custom=dict(http_auth=http_auth)) as fs:
             local_port = fs.get('port')
-            authority = _copy_endpoint_authority(
+            authority, relay = _copy_endpoint_authority(
                 endpoint, protocol, local_port)
-            if protocol in ['scp', 'http', 'https']:
-                fs_credentials = fs.get('credentials', {}).get(protocol, {})
-                username = fs_credentials.get('username', '')
-                password = to_plaintext(fs_credentials.get('password', ''))
-                source = f'{protocol}://{username}:{password}@'
-            else:
-                source = f'{protocol}://'
-            source += f'{authority}/{remote_filename}'
-            fu.validate_and_update_url = lambda url, *args, **kwargs: url  # override to avoid url changes
-            fu.get_server = lambda *args, **kwargs: None  # override to suppress log messages
-            return fu.copyfile(
-                source=source,
-                destination=local_path,
-                timeout_seconds=timeout,
-                device=device,
-                vrf=vrf,
-                interface=endpoint['mgmt_interface'],
-                compact=compact,
-                use_kstack=use_kstack,
-                protocol=protocol,
-                **kwargs)
+            try:
+                if protocol == 'https':
+                    hostname = fs.get('hostname')
+                    certificate = fs.get('certificate')
+                    authority = '{}:{}'.format(hostname, authority.rsplit(':', 1)[1])
+                    fu.url_mapping[hostname] = endpoint['mgmt_src_ip']
+                    # Use the known local certificate, including through a relay.
+                    fu.get_certificate_details = lambda *args, **kwargs: (
+                        certificate, hostname)
+                if protocol in ['scp', 'http', 'https']:
+                    fs_credentials = fs.get('credentials', {}).get(protocol, {})
+                    username = fs_credentials.get('username', '')
+                    password = to_plaintext(fs_credentials.get('password', ''))
+                    if protocol == 'https':
+                        kwargs.setdefault('username', username)
+                        kwargs.setdefault('password', password)
+                    source = f'{protocol}://{username}:{password}@'
+                else:
+                    source = f'{protocol}://'
+                source += f'{authority}/{remote_filename}'
+                fu.validate_and_update_url = lambda url, *args, **kwargs: url  # override to avoid url changes
+                fu.get_server = lambda *args, **kwargs: None  # override to suppress log messages
+                return fu.copyfile(
+                    source=source,
+                    destination=local_path,
+                    timeout_seconds=timeout,
+                    device=device,
+                    vrf=vrf,
+                    interface=endpoint['mgmt_interface'],
+                    compact=compact,
+                    use_kstack=use_kstack,
+                    protocol=protocol,
+                    **kwargs)
+            finally:
+                stop_proxy_relay(endpoint['proxy_device'], relay)
 
     try:
         return _copy_with_runtime_proxy_retry(
             device, {'interface': interface}, operation)
-    except Exception:
-        log.error('Failed to transfer file', exc_info=True)
-        return
+    except Exception as e:
+        log.error(
+            "Failed to transfer file to '%s' using '%s' with timeout %s seconds: %s",
+            device.name, protocol, timeout,
+            str(e) if isinstance(e, TimeLimitExceededOnFileTransfer) else type(e).__name__)
+        raise
+
+
+def _copy_result(output=None,
+                 requested_destination=None,
+                 resolved_destination=None,
+                 status='indeterminate',
+                 verified=False,
+                 bytes_copied=None,
+                 source_size=None,
+                 destination_size=None,
+                 error=None):
+    """Build the opt-in result returned by :func:`copy_from_device`."""
+    return {
+        'status': status,
+        'verified': verified,
+        'requested_destination': requested_destination,
+        'resolved_destination': resolved_destination,
+        'bytes_copied': bytes_copied,
+        'source_size': source_size,
+        'destination_size': destination_size,
+        'output': output,
+        'error': error,
+    }
+
+
+def _copy_redact_result_destinations(result):
+    """Redact credentials from structured copy metadata."""
+    for field in ('requested_destination', 'resolved_destination',
+                  'output', 'error'):
+        value = result.get(field)
+        if isinstance(value, str):
+            result[field] = redact_url_credentials(value)
+    return result
+
+
+def _copy_result_from_output(output, destination):
+    """Normalize the result returned by FileUtils implementations."""
+    if isinstance(output, Mapping):
+        result = dict(output)
+        result.setdefault('status', 'indeterminate')
+        result.setdefault('verified', False)
+        result.setdefault('requested_destination', destination)
+        result.setdefault('resolved_destination', destination)
+        result.setdefault('bytes_copied', None)
+        result.setdefault('source_size', None)
+        result.setdefault('destination_size', None)
+        result.setdefault('output', None)
+        result.setdefault('error', None)
+        if result.get('bytes_copied') is None:
+            result['bytes_copied'] = _copy_bytes_from_output(
+                result.get('output'))
+        return _copy_redact_result_destinations(result)
+
+    if output is None or output is False:
+        error = ('copy backend returned no result'
+                 if output is None else 'copy backend reported failure')
+        return _copy_redact_result_destinations(
+            _copy_result(
+                output=output,
+                requested_destination=destination,
+                resolved_destination=destination,
+                status='failure',
+                verified=False,
+                error=error))
+
+    return _copy_redact_result_destinations(
+        _copy_result(output=output,
+                     requested_destination=destination,
+                     resolved_destination=destination,
+                     bytes_copied=_copy_bytes_from_output(output)))
+
+
+def _copy_bytes_from_output(output):
+    """Extract the completed byte count reported by a copy operation."""
+    if not isinstance(output, str):
+        return None
+
+    match = re.search(r'([\d,]+)\s+bytes copied\b', output,
+                      flags=re.IGNORECASE)
+    if not match:
+        return None
+
+    try:
+        return int(match.group(1).replace(',', ''))
+    except ValueError:
+        return None
+
+
+def _copy_stat_size(details):
+    """Extract an integer file size from supported stat result shapes."""
+    if details is None:
+        return None
+
+    if isinstance(details, Mapping):
+        size = details.get('size')
+    elif isinstance(details, (int, str)) and not isinstance(details, bool):
+        size = details
+    else:
+        size = getattr(details, 'st_size', None)
+
+    if not isinstance(size, (int, str)) or isinstance(size, bool):
+        return None
+
+    try:
+        return int(size)
+    except (TypeError, ValueError):
+        return None
+
+
+def _copy_local_destination_path(result, directory, default_filename):
+    """Map a FileUtils destination URL to the local artifact path."""
+    resolved = result.get('resolved_destination')
+    filename = default_filename
+    if isinstance(resolved, str):
+        parsed = urlparse(resolved)
+        candidate = (pathlib.PurePath(parsed.path).name
+                     if parsed.scheme else pathlib.PurePath(resolved).name)
+        if candidate:
+            filename = candidate
+    return os.path.join(str(directory), str(filename))
+
+
+def _copy_source_size(device, file_utils, source, timeout):
+    """Best-effort source size lookup used only by opt-in verification."""
+    normalized_source = _copy_normalize_device_path(source)
+    get_file_size = getattr(getattr(device, 'api', None),
+                            'get_file_size', None)
+    if callable(get_file_size):
+        try:
+            source_size = _copy_stat_size(
+                get_file_size(file=normalized_source))
+            if source_size is not None:
+                return source_size
+        except Exception as exc:
+            log.warning(
+                'Unable to determine source size for %s from device: %s',
+                redact_url_credentials(normalized_source), exc)
+
+    try:
+        return _copy_stat_size(file_utils.stat(
+            target=normalized_source,
+            timeout_seconds=timeout,
+        ))
+    except Exception as exc:
+        log.warning('Unable to determine source size for %s: %s',
+                    redact_url_credentials(normalized_source), exc)
+        return None
+
+
+def _copy_normalize_device_path(path):
+    """Normalize a device filesystem path for stat/get-file-size APIs."""
+    if not isinstance(path, str):
+        return path
+
+    filesystem, separator, filename = path.partition(':')
+    if separator and filename and not filename.startswith('/'):
+        return '{}:/{}'.format(filesystem, filename)
+    return path
+
+
+def _copy_remote_verification_target(result, server, path, protocol):
+    """Use the resolved destination URL for remote size verification."""
+    resolved = result.get('resolved_destination')
+    if not isinstance(resolved, str):
+        return server, path, protocol
+
+    parsed = urlsplit(resolved)
+    if not parsed.scheme or not parsed.hostname:
+        return server, path, protocol
+
+    resolved_server = parsed.hostname
+    if ':' in resolved_server and not resolved_server.startswith('['):
+        resolved_server = '[{}]'.format(resolved_server)
+    if parsed.port:
+        resolved_server = '{}:{}'.format(resolved_server, parsed.port)
+
+    resolved_path = parsed.path or path
+    if isinstance(resolved_path, str) and resolved_path.startswith('/'):
+        # get_file_size_from_server() inserts one separator between the
+        # server and path. Remove only that separator so the stat URL remains
+        # identical to the resolved copy URL for both relative and absolute
+        # remote paths.
+        resolved_path = resolved_path[1:]
+
+    return (resolved_server, resolved_path, parsed.scheme or protocol)
+
+
+def _copy_result_has_transfer_evidence(result):
+    """Return whether the backend supplied evidence of a copy attempt."""
+    if result.get('status') == 'failure':
+        return False
+    if result.get('bytes_copied') is not None:
+        return True
+    if result.get('status') == 'success':
+        return True
+    output = result.get('output')
+    return isinstance(output, str) and bool(output.strip())
+
+
+def _copy_remote_size(device, server, path, protocol, timeout):
+    """Best-effort destination size lookup for supported remote protocols."""
+    try:
+        return get_file_size_from_server(
+            device=device,
+            server=server,
+            path=path,
+            protocol=protocol,
+            timeout=timeout,
+        )
+    except Exception as exc:
+        log.warning('Unable to determine copied file size on %s: %s',
+                    redact_url_credentials(str(server)), exc)
+        return None
+
+
+def _verify_copy_result(result,
+                        device,
+                        file_utils,
+                        source,
+                        destination_path,
+                        server,
+                        remote_file_path,
+                        protocol,
+                        timeout):
+    """Verify a copied file using device or source/destination sizes.
+
+    For remote device-to-server copies, a device-reported completed byte count
+    matching the device source size is sufficient. Otherwise, a transfer is
+    considered verified only when both source and destination sizes are
+    available and equal. A command that completed without an exception is
+    intentionally reported as indeterminate when verification cannot be
+    completed.
+    """
+    if result.get('status') == 'failure':
+        result['verified'] = False
+        return result
+
+    if not _copy_result_has_transfer_evidence(result):
+        result['status'] = 'indeterminate'
+        result['verified'] = False
+        return result
+
+    source_size = _copy_source_size(device, file_utils, source, timeout)
+
+    result['source_size'] = source_size
+    result['bytes_copied'] = result.get('bytes_copied')
+
+    # IOS-XE reports the completed byte count only after the device has
+    # finished the transfer. When the source size matches that count, this is
+    # a device-side verification and does not require the job runner to reach
+    # the remote server independently.
+    if (server and source_size is not None and
+            result['bytes_copied'] == source_size):
+        result['status'] = 'success'
+        result['verified'] = True
+        result['verification_method'] = 'device_reported_bytes'
+        return result
+
+    if server:
+        server, remote_file_path, protocol = _copy_remote_verification_target(
+            result, server, remote_file_path, protocol)
+        destination_size = _copy_remote_size(
+            device=device,
+            server=server,
+            path=remote_file_path,
+            protocol=protocol,
+            timeout=timeout,
+        )
+    else:
+        try:
+            destination_size = os.path.getsize(destination_path)
+        except (OSError, TypeError):
+            destination_size = None
+
+    result['destination_size'] = destination_size
+    # Prefer a count reported by the transfer backend.  Otherwise expose the
+    # verified destination size as the number of bytes available at the
+    # destination.
+    result['bytes_copied'] = (
+        result.get('bytes_copied')
+        if result.get('bytes_copied') is not None else destination_size
+    )
+
+    if (source_size is not None and destination_size is not None and
+            source_size == destination_size):
+        result['status'] = 'success'
+        result['verified'] = True
+        result['verification_method'] = 'source_destination_size'
+    else:
+        result['status'] = 'indeterminate'
+        result['verified'] = False
+
+    return result
+
+
+def _copy_failure_result(destination, error):
+    """Create a safe failure result without exposing URL credentials."""
+    result = _copy_result(
+        requested_destination=redact_url_credentials(destination),
+        resolved_destination=redact_url_credentials(destination),
+        status='failure',
+        verified=False,
+        error=redact_url_credentials(str(error)),
+    )
+    phase = getattr(error, 'phase', None)
+    if phase:
+        result['phase'] = phase
+    return result
+
+
+def _log_copy_result(source, destination, result):
+    """Log transfer metadata without exposing URL credentials."""
+    if isinstance(result, Mapping):
+        log_arguments = [
+            redact_url_credentials(str(source)),
+            redact_url_credentials(str(result.get(
+                'resolved_destination', destination))),
+            result.get('status', 'indeterminate'),
+            result.get('verified', False),
+            result.get('bytes_copied'),
+        ]
+        message = (
+            'copy_from_device completed: source=%s destination=%s '
+            'status=%s verified=%s bytes_copied=%s')
+        if result.get('phase'):
+            message += ' phase=%s'
+            log_arguments.append(result['phase'])
+        if result.get('verification_method'):
+            message += ' verification_method=%s'
+            log_arguments.append(result['verification_method'])
+        log.info(message, *log_arguments)
+    else:
+        log.info(
+            'copy_from_device completed: source=%s destination=%s '
+            'legacy_result_type=%s',
+            redact_url_credentials(str(source)),
+            redact_url_credentials(str(destination)),
+            type(result).__name__,
+        )
 
 
 def copy_from_device(device,
@@ -2116,25 +2489,69 @@ def copy_from_device(device,
                      timestamp=False,
                      http_auth=True,
                      port=None,
+                     return_result=False,
+                     verify_transfer=False,
+                     remote_path_is_dir=None,
+                     return_filename=False,
                      **kwargs):
     """
     Copy a file from the device to the server or local system (where the script is running).
-    Local system copy uses HTTP and is only supported via telnet or SSH sessions.
+    Local system copy is only supported via telnet or SSH sessions.
 
     Args:
         device (Device): device object
         local_path (str): local path from the device (path including filename)
         remote_path (str): Path on the server (default: .) (optionally include filename)
         server (str): Server to copy file to (optional)
-        protocol (str): Protocol to use to copy (default: None)
+        protocol (str): File transfer protocol (https, http, scp, ftp, tftp, etc.).
+                        Defaults to the server protocol, or locally to HTTPS on
+                        IOSXE and SCP on other operating systems. Explicit HTTP
+                        remains supported.
         vrf (str): VRF to use for copying (default: None)
         timeout('int'): timeout value in seconds, default 300
         timestamp (bool): include timestamp in filename (default: False)
         http_auth (bool): Use http authentication (default: True)
         port(int): optional server port for HTTP(S) transfers
+        return_result (bool): return structured transfer metadata instead of
+            the legacy command output (default: False)
+        verify_transfer (bool): verify the transfer using device-reported
+            bytes or source and destination sizes when returning structured
+            metadata (default: False)
+        remote_path_is_dir (bool): whether ``remote_path`` identifies a remote
+            directory. If omitted, a trailing path separator identifies a
+            directory; otherwise ``remote_path`` is treated as a complete
+            remote filename. Set this explicitly for remote-only directories.
+        return_filename (bool): return the resolved filename for a successful
+            local copy instead of console output. ``return_result=True`` takes
+            precedence (default: False)
 
     Returns:
-        (str, None): console output if successful, None if not
+        The legacy console output on success. When
+        ``return_result`` is True, returns a dictionary with these fields:
+
+            * ``status``: ``success``, ``failure``, or ``indeterminate``.
+            * ``verified``: ``True`` only when the transfer outcome is
+              verified and safe for source cleanup.
+            * ``requested_destination`` and ``resolved_destination``:
+              credential-redacted destinations.
+            * ``bytes_copied``, ``source_size``, and ``destination_size``:
+              available transfer and size metadata in bytes.
+            * ``verification_method``: present when verified, for example
+              ``device_reported_bytes`` or size matching.
+            * ``output`` and ``error``: legacy output and a safe error string.
+              A prerequisite configuration failure also includes ``phase``.
+
+            Callers must require both ``status == 'success'`` and
+            ``verified is True`` before deleting the device source.
+        For a successful local copy, ``return_filename=True`` returns the
+        copied filename instead of the console output. A falsey transfer result
+        is passed through unchanged. ``return_result`` takes precedence.
+
+    Raises:
+        TimeLimitExceededOnFileTransfer: A device CLI copy command timed out
+            and ``return_result`` is False.
+        Exception: A file copy failed and ``return_result`` is False. Errors
+            from local file transfers are raised instead of returning ``None``.
 
     If the server is not specified, below logic applies.
 
@@ -2142,8 +2559,8 @@ def copy_from_device(device,
     and slugified name of the file determined from the local_path.
 
     The local IP adddress will be determined from the spawned telnet or ssh session.
-    A temporary http server will be created and the show tech file will be sent
-    to the host where the script is running.
+    A temporary server using the selected protocol will receive the file
+    on the host where the script is running.
 
     If the device is connected via proxy (unix jump host) and the proxy has
     'socat' installed, the upload will be done via the proxy automatically.
@@ -2161,10 +2578,16 @@ def copy_from_device(device,
             filename = str(slugify((filename.stem.split('.')[0]))) + ''.join(filename.suffixes)
 
         if remote_path:
-            if pathlib.Path(remote_path).is_dir():
+            if remote_path_is_dir is None:
+                remote_path_is_dir = (
+                    pathlib.Path(remote_path).is_dir() or
+                    str(remote_path).endswith(('/', '\\')))
+            if remote_path_is_dir:
                 remote_path = pathlib.Path(remote_path) / filename
         else:
             remote_path = filename
+
+        remote_file_path = str(remote_path)
 
         server_block = fu.get_server_block(server)
         protocol = server_block.get('protocol', protocol)
@@ -2180,21 +2603,54 @@ def copy_from_device(device,
             if ':' in server and not server.startswith('['):
                 server = '[{}]'.format(server)
             server = '{}:{}'.format(server, port)
+        effective_server = server
         destination = '{p}://{s}/{f}'.format(p=protocol, s=server, f=remote_path)
 
-        if vrf is not None:
-            return fu.copyfile(source=local_path,
-                               destination=destination,
-                               device=device,
-                               vrf=vrf,
-                               timeout_seconds=timeout,
-                               **kwargs)
-        else:
-            return fu.copyfile(source=local_path,
-                               destination=destination,
-                               device=device,
-                               timeout_seconds=timeout,
-                               **kwargs)
+        copy_kwargs = dict(kwargs)
+        if return_result:
+            copy_kwargs['return_result'] = True
+
+        try:
+            if vrf is not None:
+                output = fu.copyfile(source=local_path,
+                                     destination=destination,
+                                     device=device,
+                                     vrf=vrf,
+                                     timeout_seconds=timeout,
+                                     **copy_kwargs)
+            else:
+                output = fu.copyfile(source=local_path,
+                                     destination=destination,
+                                     device=device,
+                                     timeout_seconds=timeout,
+                                     **copy_kwargs)
+        except Exception as exc:
+            if not return_result:
+                raise
+            result = _copy_failure_result(destination, exc)
+            _log_copy_result(local_path, destination, result)
+            return result
+
+        if not return_result:
+            _log_copy_result(local_path, destination, output)
+            return output
+
+        result = _copy_result_from_output(output, destination)
+        result['requested_destination'] = redact_url_credentials(destination)
+        if verify_transfer:
+            result = _verify_copy_result(
+                result=result,
+                device=device,
+                file_utils=fu,
+                source=local_path,
+                destination_path=None,
+                server=effective_server,
+                remote_file_path=remote_file_path,
+                protocol=protocol,
+                timeout=timeout,
+            )
+        _log_copy_result(local_path, destination, result)
+        return result
 
     # Determine filename and path
     remote_path = remote_path or '.'
@@ -2212,13 +2668,12 @@ def copy_from_device(device,
         ts = datetime.utcnow().strftime('%Y%m%dT%H%M%S%f')[:-3]
         filename = '{}_{}'.format(filename, ts)
 
-    protocol = protocol or 'scp'
-    # TODO: Remove once https is supported in FileServer
-    if protocol == 'https':
-        protocol = 'http'
+    protocol = protocol or ('https' if device.os == 'iosxe' else 'scp')
 
     # Re-instantiate FileUtils so it loads the correct implementation
     fu = FileUtils.from_device(device, protocol=protocol)
+
+    destination_path = os.path.join(str(remote_path), str(filename))
 
     def operation(endpoint):
         with FileServer(protocol=protocol,
@@ -2226,32 +2681,86 @@ def copy_from_device(device,
                         path=remote_path,
                         custom=dict(http_auth=http_auth)) as fs:
             local_port = fs.get('port')
-            authority = _copy_endpoint_authority(
+            authority, relay = _copy_endpoint_authority(
                 endpoint, protocol, local_port)
-            if protocol in ['scp', 'http', 'https']:
-                fs_credentials = fs.get('credentials', {}).get(protocol, {})
-                username = fs_credentials.get('username', '')
-                password = to_plaintext(fs_credentials.get('password', ''))
-                destination = f'{protocol}://{username}:{password}@'
-            else:
-                destination = f'{protocol}://'
-            destination += f'{authority}/{filename}'
-            fu.validate_and_update_url = lambda url, *args, **kwargs: url  # override to avoid url changes
-            fu.get_server = lambda *args, **kwargs: None  # override to suppress log messages
-            return fu.copyfile(source=local_path,
-                               destination=destination,
-                               timeout_seconds=timeout,
-                               device=device,
-                               vrf=vrf,
-                               interface=endpoint['mgmt_interface'],
-                               protocol=protocol,
-                               **kwargs)
+            try:
+                if protocol == 'https':
+                    hostname = fs.get('hostname')
+                    certificate = fs.get('certificate')
+                    authority = '{}:{}'.format(hostname, authority.rsplit(':', 1)[1])
+                    fu.url_mapping[hostname] = endpoint['mgmt_src_ip']
+                    # Use the known local certificate, including through a relay.
+                    fu.get_certificate_details = lambda *args, **kwargs: (
+                        certificate, hostname)
+                if protocol in ['scp', 'http', 'https']:
+                    fs_credentials = fs.get('credentials', {}).get(protocol, {})
+                    username = fs_credentials.get('username', '')
+                    password = to_plaintext(fs_credentials.get('password', ''))
+                    if protocol == 'https':
+                        kwargs.setdefault('username', username)
+                        kwargs.setdefault('password', password)
+                    destination = f'{protocol}://{username}:{password}@'
+                else:
+                    destination = f'{protocol}://'
+                destination += f'{authority}/{filename}'
+                fu.validate_and_update_url = lambda url, *args, **kwargs: url  # override to avoid url changes
+                fu.get_server = lambda *args, **kwargs: None  # override to suppress log messages
+                copy_kwargs = dict(kwargs)
+                if return_result:
+                    copy_kwargs['return_result'] = True
+                return fu.copyfile(source=local_path,
+                                   destination=destination,
+                                   timeout_seconds=timeout,
+                                   device=device,
+                                   vrf=vrf,
+                                   interface=endpoint['mgmt_interface'],
+                                   protocol=protocol,
+                                   **copy_kwargs)
+            finally:
+                stop_proxy_relay(endpoint['proxy_device'], relay)
     try:
-        return _copy_with_runtime_proxy_retry(
+        output = _copy_with_runtime_proxy_retry(
             device, {'mgmt_src_from_local': True}, operation)
-    except Exception:
-        log.error('Failed to transfer file', exc_info=True)
-        return
+    except Exception as exc:
+        log.error(
+            "Failed to transfer file from '%s' using '%s' with timeout %s seconds: %s",
+            device.name, protocol, timeout,
+            str(exc) if isinstance(exc, TimeLimitExceededOnFileTransfer) else type(exc).__name__)
+        if return_result:
+            result = _copy_failure_result(destination_path, exc)
+            result['requested_destination'] = destination_path
+            _log_copy_result(local_path, destination_path, result)
+            return result
+        raise
+
+    if return_filename and output and not return_result:
+        return filename
+
+    if not return_result:
+        _log_copy_result(local_path, destination_path, output)
+        return output
+
+    result = _copy_result_from_output(output, destination_path)
+    result['requested_destination'] = destination_path
+    # The temporary FileServer URL is not a durable artifact location. Map
+    # its final filename back to the local filesystem path. This also preserves
+    # a filename selected by FileUtils after an overwrite retry.
+    result['resolved_destination'] = _copy_local_destination_path(
+        result, remote_path, filename)
+    if verify_transfer:
+        result = _verify_copy_result(
+            result=result,
+            device=device,
+            file_utils=fu,
+            source=local_path,
+            destination_path=result['resolved_destination'],
+            server=None,
+            remote_file_path=None,
+            protocol=protocol,
+            timeout=timeout,
+        )
+    _log_copy_result(local_path, destination_path, result)
+    return result
 
 
 def get_available_space_after_cleanup(device, directory):
@@ -2287,6 +2796,8 @@ def get_file_size_from_server(device,
         fu_session ('obj'): existing FileUtils object to reuse
     Returns:
          integer representation of file size in bytes
+    Raises:
+        RuntimeError: If the proxy relay cannot be started.
     """
     if fu_session:
         return _get_file_size_from_server(device,
@@ -2377,10 +2888,13 @@ def _get_file_size_from_server(device,
             raise Exception(f'Unable to determine remote port for protocol {parsed.scheme!r}')
 
         socat_protocol = 'UDP4' if parsed.scheme == 'tftp' else 'TCP4'
-        relay_port, relay_id = proxy_dev.api.start_socat_relay(
+        relay = proxy_dev.api.start_socat_relay(
             remote_ip=remote_ip,
             remote_port=remote_port,
             protocol=socat_protocol)
+        if not relay:
+            raise RuntimeError('Unable to set up proxy relay for file verification')
+        relay_port, relay_id = relay
 
         try:
             # Redirect the URL's netloc to proxy_host:relay_port, keeping any
@@ -5680,11 +6194,8 @@ def device_recovery_boot(device, console_activity_pattern=None, console_breakboo
         raise Exception('Global recovery only support golden image and tftp '
                          'boot recovery and neither was provided')
 
-    # Need to instantiate to get the device.start
-    # The device.start only works because of a|b
     device.instantiate(connection_timeout=timeout)
 
-    # For each default connection, start a fork to try to recover the device
     try:
         from genie.libs import clean
         abstract = Lookup.from_device(device, packages={'clean': clean})
@@ -5692,9 +6203,10 @@ def device_recovery_boot(device, console_activity_pattern=None, console_breakboo
         # SD-WAN recovery creates its own Spawn and therefore requires the
         # instantiated connection start command. A connection index is also
         # required when selecting TFTP recovery parameters.
+        # IOS XE HA recovery uses subconnections; the parent start can be empty.
         start = device.start
         if isinstance(start, (list, tuple)):
-            start = start[0]
+            start = start[0] if start else None
 
         abstract.clean.recovery.recovery.recovery_worker(
             start=start,
@@ -5760,6 +6272,21 @@ def check_and_wait(expect, max_time, poll_time, call_on_fail_func=None, **call_o
             return result
         return inner_func
     return decorator
+
+
+def get_management_interface_settings_from_testbed(device, interface=None, **kwargs):
+    """Get management interface settings from the testbed and overrides.
+
+    Args:
+        device: Device with optional testbed management settings.
+        interface (str, optional): Layer 3 interface override.
+        **kwargs: Additional settings accepted by platform-specific APIs.
+
+    Returns:
+        dict: The Layer 3 interface under the interface key. Platform APIs
+            may supply additional settings.
+    """
+    return {'interface': interface or getattr(device, 'management', {}).get('interface')}
 
 
 def configure_management_console(device, connection_timeout=30, check_interval=5, max_time=30):
@@ -5908,6 +6435,9 @@ def get_server_certificate_pem(device, hostname, port=443):
     
     Returns:
         str: Server certificate in PEM format.
+
+    Raises:
+        RuntimeError: If the proxy relay cannot be started.
     """
     server_hostname = hostname
 
@@ -5918,8 +6448,11 @@ def get_server_certificate_pem(device, hostname, port=443):
         proxy_dev = device.api.convert_server_to_linux_device(proxy) or \
             device.testbed.devices.get(proxy)
         proxy_dev.connect()
-        proxy_port, proxy_pid = proxy_dev.api.start_socat_relay(
+        relay = proxy_dev.api.start_socat_relay(
             remote_ip=hostname, remote_port=port)
+        if not relay:
+            raise RuntimeError('Unable to set up proxy relay for server certificate retrieval')
+        proxy_port, proxy_pid = relay
         
         hostname = device.testbed.servers[proxy]['address']
         port = proxy_port

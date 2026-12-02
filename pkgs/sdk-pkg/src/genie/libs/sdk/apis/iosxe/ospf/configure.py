@@ -336,7 +336,10 @@ def configure_ospf_cost(device, interface, ospf_cost):
 
 
 def configure_ospf_networks(device, ospf_process_id, ip_address=None,\
-                             netmask=None, area=None, router_id=None, bfd=None, vrf_name=None):
+                             netmask=None, area=None, router_id=None, bfd=None,
+                             vrf_name=None, route_map=None,
+                             redistribute_vrf=None,
+                             redistribute_process_id=None):
     """ Configures ospf on networks
 
         Args:
@@ -347,6 +350,13 @@ def configure_ospf_networks(device, ospf_process_id, ip_address=None,\
             area ('str'): Area to configure under
             router_id('str'): ospf router id
             bfd ('str', optional) : bfd name, default value is None
+            vrf_name ('str', optional) : vrf name, default value is None
+            route_map ('str', optional) : route map to use, \
+                default value is None
+            redistribute_vrf ('str', optional) : vrf to redistribute, \
+                default value is None
+            redistribute_process_id ('str', optional) : process id, \
+                default value is None
         Returns:
             N/A
 
@@ -363,6 +373,30 @@ def configure_ospf_networks(device, ospf_process_id, ip_address=None,\
         cmd.append('router-id {router_id}'.format(router_id=router_id))
     if bfd:
         cmd.append("bfd {bfd}".format(bfd=bfd))
+
+    options = (
+        redistribute_vrf,
+        redistribute_process_id,
+        route_map,
+    )
+
+    if any(value is not None for value in options) and not all(
+        value is not None for value in options
+    ):
+        raise ValueError(
+            "redistribute_vrf, redistribute_process_id, and route_map "
+            "must be provided together"
+        )
+
+    if all(value is not None for value in options):
+        cmd.append(
+            "redistribute vrf {} ospf {} route-map {}".format(
+                redistribute_vrf,
+                redistribute_process_id,
+                route_map,
+            )
+        )
+
     try:
         device.configure(cmd)
     except SubCommandFailure as e:

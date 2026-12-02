@@ -1090,7 +1090,10 @@ testbed:
     def test_execute_power_cycle_device(self):
         with patch(
             "genie.libs.sdk.powercycler.snmp_client.SNMPClient.snmp_set"
-        ) as set_mock, patch("time.sleep"):
+        ) as set_mock, patch("time.sleep"), patch(
+            "genie.libs.sdk.apis.linux.socat.relay.uuid.uuid4",
+            return_value=Mock(hex='0123abcd')
+        ), patch("genie.libs.sdk.apis.linux.socat.relay.sleep"):
             with patch(
             "genie.libs.sdk.apis.utils.get_remote_ip"
         ) as set_mock_1, patch("time.sleep"):

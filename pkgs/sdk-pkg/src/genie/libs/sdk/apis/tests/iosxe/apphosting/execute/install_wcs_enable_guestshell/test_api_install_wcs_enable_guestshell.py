@@ -1,35 +1,43 @@
-import os
-import unittest
-from pyats.topology import loader
-from genie.libs.sdk.apis.iosxe.apphosting.execute import install_wcs_enable_guestshell
+from unittest import TestCase
+from unittest.mock import Mock, call, patch
+
+from genie.libs.sdk.apis.iosxe.apphosting.execute import (
+    install_wcs_enable_guestshell,
+)
 
 
-class TestInstallWcsEnableGuestshell(unittest.TestCase):
-
-    @classmethod
-    def setUpClass(self):
-        testbed = f"""
-        devices:
-          stack3-nyquist-1:
-            connections:
-              defaults:
-                class: unicon.Unicon
-              a:
-                command: mock_device_cli --os iosxe --mock_data_dir {os.path.dirname(__file__)}/mock_data --state connect
-                protocol: unknown
-            os: iosxe
-            platform: cat9k
-            type: c9300
-        """
-        self.testbed = loader.load(testbed)
-        self.device = self.testbed.devices['stack3-nyquist-1']
-        self.device.connect(
-            learn_hostname=True,
-            init_config_commands=[],
-            init_exec_commands=[]
-        )
+class TestInstallWcsEnableGuestshell(TestCase):
 
     def test_install_wcs_enable_guestshell(self):
-        result = install_wcs_enable_guestshell(self.device, 'wcs_docker', 'flash', 'iperf3_signed.tar', 300)
-        expected_output = False
-        self.assertEqual(result, expected_output)
+        device = Mock()
+        device.execute.side_effect = [
+            "Invalid 'install' request. wcs_docker is in RUNNING",
+            'Interface will be selected if configured in app-hosting\n'
+            'Please wait for completion\n\n'
+            'Guestshell enabled successfully',
+        ]
+
+        with patch(
+            'genie.libs.sdk.apis.iosxe.apphosting.execute.time.sleep'
+        ) as sleep:
+            result = install_wcs_enable_guestshell(
+                device,
+                'wcs_docker',
+                'flash',
+                'iperf3_signed.tar',
+                300,
+            )
+
+        self.assertFalse(result)
+        self.assertEqual(
+            device.execute.call_args_list,
+            [
+                call(
+                    'app-hosting install appid wcs_docker package '
+                    'flash:iperf3_signed.tar',
+                    timeout=60,
+                ),
+                call('guestshell enable', timeout=300),
+            ],
+        )
+        sleep.assert_called_once_with(300)

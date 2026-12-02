@@ -28,6 +28,48 @@ def configure_ip_multicast_routing(device):
             "Configure ip multicast-routing. Error {e}".format(e=e)
         )
 
+def configure_multicast_statistics_preferred(device):
+    """Enable multicast statistics preference.
+
+    Args:
+        device (`obj`): Device object
+
+    Returns:
+        None
+
+    Raises:
+        SubCommandFailure: If the configuration command fails.
+    """
+    try:
+        device.configure("platform multicast statistics preferred")
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            "Configure multicast statistics preferred. Error {error}".format(
+                error=e
+            )
+        )
+
+def unconfigure_multicast_statistics_preferred(device):
+    """Disable multicast statistics preference.
+
+    Args:
+        device (`obj`): Device object
+
+    Returns:
+        None
+
+    Raises:
+        SubCommandFailure: If the configuration command fails.
+    """
+    try:
+        device.configure("no platform multicast statistics preferred")
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            "Unconfigure multicast statistics preferred. Error {error}".format(
+                error=e
+            )
+        )
+
 def unconfigure_ip_multicast_routing(device):
 
     """Unconfigure ip multicast routing on device

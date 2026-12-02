@@ -439,6 +439,36 @@ def fp_switchover(device,timeout=420):
         log.info("No Dual FP present in the device...Cannot perform FP SSO")
         return True
 
+
+def execute_rp_switchover(device, timeout=300):
+    """Perform an RP switchover on a device.
+
+    Args:
+        device (obj): Device on which to perform the RP switchover.
+        timeout (int, optional): Maximum time in seconds for the command.
+            Defaults to 300.
+
+    Returns:
+        str: Output returned by the switchover command.
+
+    Raises:
+        SubCommandFailure: If the RP switchover command fails.
+    """
+    dialog = Dialog([
+        Statement(
+            pattern=r'.*Proceed with switchover.*\[confirm\]',
+            action='sendline()',
+            loop_continue=True,
+            continue_timer=False,
+        )
+    ])
+    try:
+        return device.execute(
+            'redundancy force-switchover', reply=dialog, timeout=timeout)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f'RP switchover failed on {device.name}. Error: {e}') from e
+
 def clear_logging_onboard_switch(device, switch_number):
     """ clears logging onboard switch
         Example: clear logging onboard switch 1

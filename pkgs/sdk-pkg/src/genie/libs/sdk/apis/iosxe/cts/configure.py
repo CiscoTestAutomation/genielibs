@@ -11,6 +11,176 @@ from unicon.core.errors import (
 )
 log = logging.getLogger(__name__)
 
+
+def configure_cts_sgt_inline(device, interface):
+    """Enable inline SGT tagging on an interface.
+
+    Args:
+        device (obj): Device to configure.
+        interface (str): Interface on which to enable inline SGT tagging.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If the configuration fails.
+    """
+    try:
+        device.configure([f"interface {interface}", "cts sgt inline"])
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not enable CTS inline SGT tagging on {interface}: {e}"
+        )
+
+
+def configure_crypto_ikev2_cts_sgt(device):
+    """Enable CTS SGT support for IKEv2.
+
+    Args:
+        device (obj): Device to configure.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If the configuration fails.
+    """
+    try:
+        device.configure("crypto ikev2 cts sgt")
+    except SubCommandFailure as e:
+        raise SubCommandFailure(f"Could not enable IKEv2 CTS SGT support: {e}")
+
+
+def unconfigure_crypto_ikev2_cts_sgt(device):
+    """Disable CTS SGT support for IKEv2.
+
+    Args:
+        device (obj): Device to configure.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If the configuration fails.
+    """
+    try:
+        device.configure("no crypto ikev2 cts sgt")
+    except SubCommandFailure as e:
+        raise SubCommandFailure(f"Could not disable IKEv2 CTS SGT support: {e}")
+
+
+def configure_cts_role_based_enforcement_vrf(device, vrf):
+    """Enable CTS role-based enforcement for a VRF.
+
+    Args:
+        device (obj): Device to configure.
+        vrf (str): VRF on which to enable enforcement.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If the configuration fails.
+    """
+    try:
+        device.configure(f"cts role-based enforcement vrf {vrf}")
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not enable CTS role-based enforcement for VRF {vrf}: {e}"
+        )
+
+
+def unconfigure_cts_role_based_enforcement_vrf(device, vrf):
+    """Disable CTS role-based enforcement for a VRF.
+
+    Args:
+        device (obj): Device to configure.
+        vrf (str): VRF on which to disable enforcement.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If the configuration fails.
+    """
+    try:
+        device.configure(f"no cts role-based enforcement vrf {vrf}")
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not disable CTS role-based enforcement for VRF {vrf}: {e}"
+        )
+
+
+def configure_interface_cts_role_based_sgt_map_sgt(device, interface, sgt):
+    """Configure an interface-level CTS role-based SGT map.
+
+    Args:
+        device (obj): Device to configure.
+        interface (str): Interface on which to configure the map.
+        sgt (str or int): Security Group Tag to assign.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If the configuration fails.
+    """
+    try:
+        device.configure([
+            f"interface {interface}",
+            f"cts role-based sgt-map sgt {sgt}",
+        ])
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not configure interface SGT map on {interface}: {e}"
+        )
+
+
+def unconfigure_interface_cts_role_based_sgt_map_sgt(device, interface, sgt):
+    """Remove an interface-level CTS role-based SGT map.
+
+    Args:
+        device (obj): Device to configure.
+        interface (str): Interface from which to remove the map.
+        sgt (str or int): Security Group Tag to remove.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If the configuration fails.
+    """
+    try:
+        device.configure([
+            f"interface {interface}",
+            f"no cts role-based sgt-map sgt {sgt}",
+        ])
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not remove interface SGT map from {interface}: {e}"
+        )
+
+
+def unconfigure_cts_role_based_sgt_map_ip(device, ip_address):
+    """Remove a CTS role-based SGT mapping by IPv4 address.
+
+    Args:
+        device (obj): Device to configure.
+        ip_address (str): IPv4 address whose mapping should be removed.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If the configuration fails.
+    """
+    try:
+        device.configure(f"no cts role-based sgt-map {ip_address}")
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not remove CTS role-based SGT mapping for {ip_address}: {e}"
+        )
+
 def configure_cts_authorization_list(device, authlist):
     """ Configure Local authorization list to use for CTS
         Args:
@@ -806,6 +976,81 @@ def unconfigure_cts_role_based_permission(device, src_sgt, dest_sgt, protocol_ve
     except SubCommandFailure as e:
         log.error(e)
         raise SubCommandFailure("Could not unconfigure cts role based permissions")
+
+
+def configure_cts_role_based_permission_acl(
+    device, src_sgt, dest_sgt, acl_name, permission="permit",
+    protocols=("icmp", "tcp", "udp"),
+):
+    """Configure a role-based ACL and bind it to an IPv4 SGT pair.
+
+    ACEs are added in role-based ACL submode. The command sequence exits that
+    submode before applying the global SGT permission binding.
+
+    Args:
+        device (obj): Device to configure.
+        src_sgt (str or int): Source Security Group Tag.
+        dest_sgt (str or int): Destination Security Group Tag.
+        acl_name (str): Role-based ACL name.
+        permission (str): ACE action, either ``permit`` or ``deny``. Defaults
+            to ``permit``.
+        protocols (tuple or list of str): Protocols to add as ACEs, in order.
+            Defaults to ``("icmp", "tcp", "udp")``.
+
+    Returns:
+        None.
+
+    Raises:
+        ValueError: If permission is not ``permit`` or ``deny``, or protocols
+            is empty.
+        SubCommandFailure: If configuration fails.
+    """
+    if permission not in ("permit", "deny"):
+        raise ValueError("permission must be 'permit' or 'deny'")
+    if not protocols:
+        raise ValueError("protocols must contain at least one protocol")
+
+    commands = [f"ip access-list role-based {acl_name}"]
+    commands.extend(f"{permission} {protocol}" for protocol in protocols)
+    commands.append("exit")
+    commands.append(
+        f"cts role-based permission from {src_sgt} to {dest_sgt} {acl_name}"
+    )
+    try:
+        device.configure(commands)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not configure role-based ACL {acl_name} from SGT {src_sgt} "
+            f"to SGT {dest_sgt}: {e}"
+        )
+
+
+def unconfigure_cts_role_based_permission_acl(device, src_sgt, dest_sgt, acl_name):
+    """Remove an IPv4 SGT-pair role-based ACL binding and the ACL.
+
+    Args:
+        device (obj): Device to configure.
+        src_sgt (str or int): Source Security Group Tag.
+        dest_sgt (str or int): Destination Security Group Tag.
+        acl_name (str): Role-based ACL to unbind and remove.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If the permission binding or ACL removal fails.
+    """
+    commands = [
+        f"no cts role-based permission from {src_sgt} to {dest_sgt} {acl_name}",
+        f"no ip access-list role-based {acl_name}",
+    ]
+    try:
+        device.configure(commands)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not remove role-based ACL {acl_name} from SGT {src_sgt} "
+            f"to SGT {dest_sgt}: {e}"
+        )
 
 def configure_cts_role_based_permission_default(device, protocol_version, rbacl_name):
     """ Configure cts role based permissions default

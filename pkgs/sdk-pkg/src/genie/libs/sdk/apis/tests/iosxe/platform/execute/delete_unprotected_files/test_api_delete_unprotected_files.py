@@ -1,7 +1,9 @@
 from unittest import TestCase
 from unittest.mock import ANY, MagicMock, call, patch
+from unicon.core.errors import SubCommandFailure, TimeoutError
 
 from genie.metaparser.util.exceptions import SchemaEmptyParserError
+from genie.testbed import load
 from genie.libs.sdk.apis.iosxe.platform.execute import (
     _get_child_directory,
     delete_unprotected_files,
@@ -9,6 +11,76 @@ from genie.libs.sdk.apis.iosxe.platform.execute import (
 
 
 class TestDeleteUnprotectedFiles(TestCase):
+
+    def test_recursive_cleanup_quotes_paths_and_respects_protected_list(self):
+        device = MagicMock()
+        device.parse.side_effect = [
+            {'dir': {'dir': 'sdflash:/', 'sdflash:/': {'files': {
+                'System Volume Information': {'permissions': 'drwx', 'size': '32768'},
+                'keep files': {'permissions': 'drwx', 'size': '32768'},
+            }}}},
+            {'dir': {'dir': 'sdflash:/System Volume Information/',
+                     'sdflash:/System Volume Information/': {'files': {
+                'old image.bin': {'permissions': '-rwx', 'size': '1024'},
+            }}}},
+        ]
+        device.execute.side_effect = ['root listing', 'child listing']
+        file_utils = MagicMock()
+        with patch(
+                'genie.libs.sdk.apis.iosxe.platform.execute.FileUtils.from_device',
+                return_value=file_utils):
+            delete_unprotected_files(
+                device, directory='sdflash:/', protected=['keep files'],
+                destination='sdflash:/', recursive=True)
+
+        self.assertEqual(device.execute.call_args_list, [
+            call('dir sdflash:/', timeout=300),
+            call('dir "sdflash:/System Volume Information/"', timeout=300),
+        ])
+        self.assertEqual(device.parse.call_args_list, [
+            call('dir sdflash:/', output='root listing'),
+            call('dir', output='child listing'),
+        ])
+        file_utils.deletefile.assert_called_once()
+        self.assertEqual(file_utils.deletefile.call_args.args,
+                         ('sdflash:/System Volume Information/old image.bin',))
+
+    def test_spaced_path_uses_real_dir_parser(self):
+        device = load({'devices': {'uut': {
+            'os': 'iosxe', 'platform': 'ie3k', 'connections': {}}}}).devices['uut']
+        device.execute = MagicMock(return_value=(
+            'Directory of sdflash:/work files/\n\n'
+            '10 -rwx 1024 Nov 1 2026 02:20:56 +00:00 old image.bin\n\n'
+            '3972005888 bytes total (3247341568 bytes free)'))
+        file_utils = MagicMock()
+        with patch(
+                'genie.libs.sdk.apis.iosxe.platform.execute.FileUtils.from_device',
+                return_value=file_utils):
+            delete_unprotected_files(
+                device, directory='sdflash:/work files/', protected=[],
+                destination='sdflash:/work files/')
+        device.execute.assert_called_once_with(
+            'dir "sdflash:/work files/"', timeout=300)
+        file_utils.deletefile.assert_called_once()
+        self.assertEqual(file_utils.deletefile.call_args.args,
+                         ('sdflash:/work files/old image.bin',))
+
+    def test_recursive_listing_errors_propagate(self):
+        for error in (SubCommandFailure('Invalid input'),
+                      TimeoutError('Device timed out'),
+                      ConnectionError('Connection lost')):
+            for allow_failure in (False, True):
+                with self.subTest(error=type(error).__name__, allow_failure=allow_failure):
+                    device = MagicMock()
+                    device.execute.side_effect = error
+                    with patch(
+                            'genie.libs.sdk.apis.iosxe.platform.execute.FileUtils.from_device'), \
+                            self.assertRaises(type(error)):
+                        delete_unprotected_files(
+                            device, directory='sdflash:/work files/',
+                            protected=[], recursive=True,
+                            allow_failure=allow_failure)
+                    device.parse.assert_not_called()
 
     def test_get_child_directory_normalizes_separator(self):
         self.assertEqual(

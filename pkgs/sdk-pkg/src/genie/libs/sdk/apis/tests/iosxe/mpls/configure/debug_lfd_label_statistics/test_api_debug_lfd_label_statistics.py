@@ -1,35 +1,31 @@
-import os
 import unittest
-from pyats.topology import loader
-from genie.libs.sdk.apis.iosxe.mpls.configure import debug_lfd_label_statistics
+from unittest import TestCase
+from unittest.mock import Mock
+
+from genie.libs.sdk.apis.iosxe.mpls.configure import (
+    debug_lfd_label_statistics,
+)
 
 
-class TestDebugLfdLabelStatistics(unittest.TestCase):
-
-    @classmethod
-    def setUpClass(self):
-        testbed = f"""
-        devices:
-          T1-9400-Act:
-            connections:
-              defaults:
-                class: unicon.Unicon
-              a:
-                command: mock_device_cli --os iosxe --mock_data_dir {os.path.dirname(__file__)}/mock_data --state connect
-                protocol: unknown
-            os: iosxe
-            platform: c9400
-            type: c9400
-        """
-        self.testbed = loader.load(testbed)
-        self.device = self.testbed.devices['T1-9400-Act']
-        self.device.connect(
-            learn_hostname=True,
-            init_config_commands=[],
-            init_exec_commands=[]
-        )
+class TestDebugLfdLabelStatistics(TestCase):
 
     def test_debug_lfd_label_statistics(self):
-        result = debug_lfd_label_statistics(self.device, 19)
-        expected_output = None
-        self.assertEqual(result, expected_output)
+        device = Mock()
+        device.execute.return_value = None
+
+        result = debug_lfd_label_statistics(
+            device,
+            19,
+        )
+
+        self.assertIsNone(result)
+        device.execute.assert_called_once()
+        commands = device.execute.call_args.args[0]
+        self.assertIsInstance(commands, str)
+        expected_commands = "debug mpls lfd local-label 19 statistics-enable"
+        self.assertEqual(commands, expected_commands)
+        device.execute.assert_called_once_with(expected_commands)
+
+
+if __name__ == "__main__":
+    unittest.main()

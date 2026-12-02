@@ -1604,3 +1604,191 @@ def unconfigure_policy_map_type_inspect(
             f"Could not unconfigure policy-map type inspect "
             f"{policy_map_name}. Error:\n{e}"
         )
+
+
+def configure_policy_map_type_inspect_protocol(
+        device, protocol_type, policy_map_name, class_map_name, action="log"):
+    """Configure a protocol-specific Layer 7 inspect policy-map.
+
+    Args:
+        device (obj): Device to configure.
+        protocol_type (str): Inspect protocol subtype, such as ``smtp`` or
+            ``imap``.
+        policy_map_name (str): Name of the protocol-specific policy-map.
+        class_map_name (str): Protocol-specific class-map to associate.
+        action (str): Class action. Defaults to ``log``.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If the configuration fails.
+    """
+    cmd = [
+        f"policy-map type inspect {protocol_type} {policy_map_name}",
+        f"class type inspect {protocol_type} {class_map_name}",
+        action,
+    ]
+    try:
+        device.configure(cmd)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not configure protocol-specific inspect policy-map "
+            f"{policy_map_name}. Error:\n{e}"
+        )
+
+
+def unconfigure_policy_map_type_inspect_protocol(
+        device, protocol_type, policy_map_name, class_map_name=None):
+    """Remove a protocol-specific Layer 7 inspect policy-map.
+
+    Args:
+        device (obj): Device to configure.
+        protocol_type (str): Inspect protocol subtype, such as ``smtp`` or
+            ``imap``.
+        policy_map_name (str): Name of the protocol-specific policy-map.
+        class_map_name (str, optional): Class-map reference to remove before
+            deleting the policy-map. Defaults to None.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If the configuration fails.
+    """
+    cmd = []
+    if class_map_name:
+        cmd.extend([
+            f"policy-map type inspect {protocol_type} {policy_map_name}",
+            f"no class type inspect {protocol_type} {class_map_name}",
+            "exit",
+        ])
+    cmd.append(f"no policy-map type inspect {protocol_type} {policy_map_name}")
+    try:
+        device.configure(cmd)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not unconfigure protocol-specific inspect policy-map "
+            f"{policy_map_name}. Error:\n{e}"
+        )
+
+
+def configure_policy_map_type_inspect_service_policy(
+        device, policy_map_name, class_map_name, protocol_type,
+        service_policy_name):
+    """Attach a protocol-specific policy to an inspect-policy class.
+
+    Args:
+        device (obj): Device to configure.
+        policy_map_name (str): Parent inspect policy-map name.
+        class_map_name (str): Parent inspect class-map name.
+        protocol_type (str): Inspect protocol subtype, such as ``smtp``.
+        service_policy_name (str): Protocol-specific policy-map to attach.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If the configuration fails.
+    """
+    cmd = [
+        f"policy-map type inspect {policy_map_name}",
+        f"class type inspect {class_map_name}",
+        f"service-policy {protocol_type} {service_policy_name}",
+    ]
+    try:
+        device.configure(cmd)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not attach protocol-specific service-policy "
+            f"{service_policy_name} to class {class_map_name} in policy-map "
+            f"{policy_map_name}. Error:\n{e}"
+        )
+
+
+def unconfigure_policy_map_type_inspect_service_policy(
+        device, policy_map_name, class_map_name, protocol_type,
+        service_policy_name):
+    """Remove a protocol-specific policy from an inspect-policy class.
+
+    Args:
+        device (obj): Device to configure.
+        policy_map_name (str): Parent inspect policy-map name.
+        class_map_name (str): Parent inspect class-map name.
+        protocol_type (str): Inspect protocol subtype, such as ``smtp``.
+        service_policy_name (str): Protocol-specific policy-map to detach.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If the configuration fails.
+    """
+    cmd = [
+        f"policy-map type inspect {policy_map_name}",
+        f"class type inspect {class_map_name}",
+        f"no service-policy {protocol_type} {service_policy_name}",
+    ]
+    try:
+        device.configure(cmd)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not detach protocol-specific service-policy "
+            f"{service_policy_name} from class {class_map_name} in "
+            f"policy-map {policy_map_name}. Error:\n{e}"
+        )
+
+
+def configure_policy_map_class_bandwidth(
+        device, policy_name, class_name, bandwidth_kbps):
+    """Configure absolute bandwidth for a policy-map class.
+
+    Args:
+        device ('obj'): Device object.
+        policy_name ('str'): Policy-map name.
+        class_name ('str'): Class-map name.
+        bandwidth_kbps ('int' or 'str'): Bandwidth in kilobits per second.
+
+    Raises:
+        SubCommandFailure: If configuration fails.
+    """
+    cmd = [
+        f"policy-map {policy_name}",
+        f"class {class_name}",
+        f"bandwidth {bandwidth_kbps}",
+    ]
+    try:
+        device.configure(cmd)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not configure bandwidth {bandwidth_kbps} kbps for class "
+            f"{class_name} in policy-map {policy_name}. Error:\n{e}"
+        )
+
+
+def configure_policy_map_class_random_detect(
+        device, policy_name, class_name, random_detect_mode):
+    """Configure random-detect behavior for a policy-map class.
+
+    Args:
+        device ('obj'): Device object.
+        policy_name ('str'): Policy-map name.
+        class_name ('str'): Class-map name.
+        random_detect_mode ('str'): Random-detect mode, for example
+            'dscp-based' or 'discard-class-based'.
+
+    Raises:
+        SubCommandFailure: If configuration fails.
+    """
+    cmd = [
+        f"policy-map {policy_name}",
+        f"class {class_name}",
+        f"random-detect {random_detect_mode}",
+    ]
+    try:
+        device.configure(cmd)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not configure random-detect {random_detect_mode} for "
+            f"class {class_name} in policy-map {policy_name}. Error:\n{e}"
+        )

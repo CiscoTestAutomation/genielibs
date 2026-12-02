@@ -45,17 +45,21 @@ def recovery_worker(start=None,
         Returns:
             None
     """
-    def console_breakboot(spawn, break_count, break_char):
+    def console_breakboot(spawn, break_count, break_char, session):
         """ Breaks the booting process on a device
 
             Args:
                 spawn (obj): Spawn connection object
                 break_count (int): Number of break commands to send
                 break_char (str): Char to send
+                session (dict): Authentication state injected by Unicon.
 
             Returns:
                 None
         """
+
+        if terminal_server and not session.get('terminal_server_authenticated'):
+            return
 
         log.info(f"Found the console_activity_pattern! Breaking the boot process.")
 
@@ -64,16 +68,20 @@ def recovery_worker(start=None,
             spawn.send(break_char)
             time.sleep(1)
 
-    def grub_breakboot(spawn, break_char):
+    def grub_breakboot(spawn, break_char, session):
         """ Breaks the booting process on a device
 
             Args:
                 spawn (obj): Spawn connection object
                 break_char (str): Char to send
+                session (dict): Authentication state injected by Unicon.
 
             Returns:
                 None
         """
+
+        if terminal_server and not session.get('terminal_server_authenticated'):
+            return
 
         log.info(f"Found the grub_activity_pattern! Breaking the boot process "
                  f"by sending {repr(break_char)}")
@@ -111,11 +119,16 @@ def recovery_worker(start=None,
     else:
         logfile = None
 
-    spawn = Spawn(spawn_command=start,
-                  settings=device.cli.settings,
-                  target=target,
-                  log=log,
-                  logfile=logfile)
+    # The raw recovery spawn has not run Unicon's connection dialog. Only
+    # authenticate a terminal server when it is the first configured hop.
+    connection_context = device.cli.context
+    login_creds = connection_context.get('login_creds') or []
+    if isinstance(login_creds, str):
+        login_creds = [login_creds]
+    terminal_server = bool(login_creds and login_creds[0] == 'terminal_server')
+    context = {
+        'credentials': connection_context.get('credentials', {}),
+    }
 
     # Stop the device from booting
     break_dialog = BreakBootDialog()
@@ -141,15 +154,29 @@ def recovery_worker(start=None,
             continue_timer=False),
                                    pos=0)
 
-    break_dialog.dialog.process(spawn, timeout=timeout)
+    if terminal_server:
+        # Authentication statements must win when boot patterns also match
+        # transport banners or login prompts. The break callbacks additionally
+        # ignore transport output until authentication has completed.
+        # Enter can select a GRUB entry before the configured break runs.
+        break_dialog.add_terminal_server_authentication(
+            wake_console=not (grub_activity_pattern and grub_breakboot_char))
 
-    # Recover the device using the specified method
-    if kwargs.get('golden_image'):
-        device_recovery(spawn, timeout, *args, **kwargs)
-    elif kwargs.get('tftp_boot'):
-        tftp_device_recovery(spawn, timeout, device, *args, **kwargs)
+    spawn = Spawn(spawn_command=start,
+                  settings=device.cli.settings,
+                  target=target,
+                  log=log,
+                  logfile=logfile)
+    try:
+        break_dialog.dialog.process(spawn, timeout=timeout, context=context)
 
-    spawn.close()
+        # Recover the device using the specified method
+        if kwargs.get('golden_image'):
+            device_recovery(spawn, timeout, *args, **kwargs)
+        elif kwargs.get('tftp_boot'):
+            tftp_device_recovery(spawn, timeout, device, *args, **kwargs)
+    finally:
+        spawn.close()
 
 
 def device_recovery(spawn,

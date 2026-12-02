@@ -243,6 +243,7 @@ def copy_from_device(device,
                      timeout=300,
                      timestamp=False,
                      http_auth=True,
+                     return_filename=False,
                      **kwargs):
     """
     Copy a file from the device to the server or local system (where the script is running).
@@ -258,9 +259,13 @@ def copy_from_device(device,
         timeout('int'): timeout value in seconds, default 300
         timestamp (bool): include timestamp in filename (default: False)
         http_auth (bool): Use http authentication (default: True)
+        return_filename (bool): Return the copied filename for a local copy
+            instead of True (default: False).
 
     Returns:
-        (boolean): True if successful, False if not
+        bool or str: True on success by default, the copied filename for a
+            successful local copy when return_filename is True, or False on
+            failure.
 
     If the server is not specified, below logic applies.
 
@@ -285,6 +290,7 @@ def copy_from_device(device,
                                 timeout=timeout,
                                 timestamp=timestamp,
                                 http_auth=http_auth,
+                                return_filename=return_filename,
                                 **kwargs)
 
 

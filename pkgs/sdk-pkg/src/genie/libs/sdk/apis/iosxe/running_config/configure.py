@@ -2,6 +2,7 @@
 
 # Python
 import logging
+import re
 
 from genie.utils.timeout import Timeout
 
@@ -41,14 +42,19 @@ def save_running_config(device,
 
 
 def copy_file_to_running_config(device, path, file, timeout=60):
-    """Restore config from local file using copy function
+    """Merge a file into the running configuration.
+
     Args:
-        device (`obj`): Device object
-        path (`str`): directory
-        file (`str`): file name
-        timeout (`str`): timeout
+        device (obj): Device object.
+        path (str): Source directory URI, including its trailing separator.
+        file (str): Source filename.
+        timeout (int): Command timeout in seconds. Defaults to 60.
+
     Returns:
-        None
+        str: CLI output from the copy operation.
+
+    Raises:
+        SubCommandFailure: If the copy command fails or IOS reports a CLI error.
     """
     dialog = Dialog([
         Statement(
@@ -59,7 +65,7 @@ def copy_file_to_running_config(device, path, file, timeout=60):
         )
     ])
     try:
-        device.execute(
+        output = device.execute(
             "copy {path}{file} running-config".format(path=path, file=file),
             reply=dialog,
             timeout=timeout,
@@ -68,6 +74,13 @@ def copy_file_to_running_config(device, path, file, timeout=60):
         raise SubCommandFailure("Could not copy saved configuration on "
                                 "device {device}.\nError: {e}".format(
                                     device=device.name, e=str(e)))
+    if output and re.search(
+            r'(?im)^\s*%\s*(?:Error\b|Invalid\b|Incomplete\b)', output):
+        raise SubCommandFailure(
+            "Could not copy saved configuration on device {device}.\n"
+            "CLI output: {output}".format(device=device.name, output=output)
+        )
+    return output
 
 
 def restore_running_config(device,

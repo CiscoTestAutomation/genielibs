@@ -25,6 +25,19 @@ class TestConfigureSubinterfaceDot1QEncapsulation(TestCase):
             (expected_commands,)
         )
 
+    def test_configure_subinterface_dot1q_encapsulation_with_explicit_number(self):
+        self.device = Mock()
+        interface = 'GigabitEthernet1'
+
+        configure_subinterface_dot1q_encapsulation(
+            self.device, interface=interface, vlan='200',
+            subinterface_number='1')
+
+        self.assertEqual(
+            self.device.configure.mock_calls[0].args,
+            ([f"interface {interface}.1", "encapsulation dot1q 200"],)
+        )
+
     def test_configure_subinterface_dot1q_encapsulation_with_l3_options(self):
         self.device = Mock()
         interface = 'GigabitEthernet1'

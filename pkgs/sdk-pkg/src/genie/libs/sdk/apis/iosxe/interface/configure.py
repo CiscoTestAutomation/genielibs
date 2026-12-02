@@ -1041,7 +1041,8 @@ def config_ip_on_interface(
         vrf=None,
         link_local_address=None,
         secondary=False,
-        prefix_name=None):
+        prefix_name=None,
+        client_id=None):
     """ Configure IP on an interface
 
         Args:
@@ -1060,7 +1061,7 @@ def config_ip_on_interface(
             link_local_address (`str`, optional): Link local address for an ipv6 interface, default value None
             secondary (`bool`, optional): Configure as secondary ipv4 address, default value False
             prefix_name (`str`, optional): Prefix name, truncated to 200 characters, default value None
-
+            client_id (`str`, optional): client id name, default value None
         Returns:
             None
             Warning messages
@@ -1114,10 +1115,12 @@ def config_ip_on_interface(
         )
     # configure port to receive ipv4 address via dhcp
     if dhcpv4:
+        cfg_str += "ip address dhcp"
+        if client_id:
+            cfg_str += " client-id " + client_id
         if dhcp_hostname:
-            cfg_str += "ip address dhcp hostname " + dhcp_hostname + " \n"
-        else:
-            cfg_str += "ip address dhcp\n"
+            cfg_str += " hostname " + dhcp_hostname
+        cfg_str += "\n"
     # configure ipv6 dhcp client pd
     if prefix_name:
         cfg_str += "ipv6 dhcp client pd {prefix_name}\n".format(prefix_name=prefix_name)
@@ -2813,6 +2816,103 @@ def remove_channel_group_from_interface(device, interface, channel_group, mode):
             "Couldn't remove channel group {channel_group} "
             "from interface {interface}. Error:\n{error}".format(
                 channel_group=channel_group, interface=interface, error=e)
+        )
+
+
+def configure_static_channel_group_members(device, interfaces, channel_group):
+    """Add interfaces to a channel group without specifying a mode.
+
+        Args:
+            device (`obj`): Device object
+            interfaces (`list`): Interfaces to add to the channel group
+            channel_group (`str` or `int`): Channel-group number
+
+        Returns:
+            None
+
+        Raises:
+            SubCommandFailure
+    """
+    for interface in interfaces:
+        config = [
+            "interface {interface}".format(interface=interface),
+            "no shutdown",
+            "channel-group {channel_group}".format(
+                channel_group=channel_group),
+        ]
+        try:
+            device.configure(config)
+        except SubCommandFailure as e:
+            raise SubCommandFailure(
+                "Failed to add {interface} to channel-group {channel_group}. "
+                "Error:\n{error}".format(
+                    interface=interface,
+                    channel_group=channel_group,
+                    error=e,
+                )
+            )
+
+
+def unconfigure_static_channel_group_members(
+        device, interfaces, channel_group):
+    """Remove interfaces from a channel group without specifying a mode.
+
+        Args:
+            device (`obj`): Device object
+            interfaces (`list`): Interfaces to remove from the channel group
+            channel_group (`str` or `int`): Channel-group number
+
+        Returns:
+            None
+
+        Raises:
+            SubCommandFailure
+    """
+    for interface in interfaces:
+        config = [
+            "interface {interface}".format(interface=interface),
+            "no channel-group {channel_group}".format(
+                channel_group=channel_group),
+        ]
+        try:
+            device.configure(config)
+        except SubCommandFailure as e:
+            raise SubCommandFailure(
+                "Failed to remove {interface} from channel-group "
+                "{channel_group}. Error:\n{error}".format(
+                    interface=interface,
+                    channel_group=channel_group,
+                    error=e,
+                )
+            )
+
+
+def configure_port_channel_load_balancing(device, port_channel, method):
+    """Configure the load-balancing method on a port-channel interface.
+
+        Args:
+            device (`obj`): Device object
+            port_channel (`str`): Port-channel number
+            method (`str`): Platform-supported load-balancing method
+
+        Returns:
+            None
+
+        Raises:
+            SubCommandFailure
+    """
+    config = [
+        "interface port-channel {port_channel}".format(
+            port_channel=port_channel),
+        "load-balancing {method}".format(method=method),
+    ]
+    try:
+        device.configure(config)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            "Failed to configure load-balancing method {method} on "
+            "port-channel {port_channel}. Error:\n{error}".format(
+                method=method, port_channel=port_channel, error=e)
         )
 
 
@@ -7972,6 +8072,42 @@ def unconfigure_profile_on_tunnel_interface(
     except SubCommandFailure as e:
         raise SubCommandFailure(f"Failed to unconfigure profile on {interface}. Error:\n{e}")
 
+
+def configure_tunnel_protection_range(device, start_tunnel, end_tunnel,
+                                      profile_name,
+                                      protection_type="ipsec",
+                                      timeout=120):
+    """Apply an IPsec protection profile to a contiguous tunnel range.
+
+    Args:
+        device (obj): Device to configure.
+        start_tunnel (int): First tunnel number in the range.
+        end_tunnel (int): Last tunnel number in the range.
+        profile_name (str): IPsec profile name to apply.
+        protection_type (str, optional): Protection type. Defaults to ``ipsec``.
+        timeout (int, optional): Configuration timeout in seconds. Defaults to 120.
+
+    Returns:
+        str: Device configuration output.
+
+    Raises:
+        ValueError: If the start tunnel is greater than the end tunnel.
+        SubCommandFailure: If the configuration command fails.
+    """
+    if start_tunnel > end_tunnel:
+        raise ValueError("start_tunnel must be less than or equal to end_tunnel")
+
+    configs = [
+        f"interface range Tunnel{start_tunnel} - {end_tunnel}",
+        f"tunnel protection {protection_type} profile {profile_name}",
+    ]
+    try:
+        return device.configure(configs, timeout=timeout)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to configure tunnel protection on Tunnel{start_tunnel}"
+            f" - Tunnel{end_tunnel}: {e}")
+
 def configure_power_efficient_ethernet_auto(device, interface):
     """ configure power efficient ethernet auto
 	Args:
@@ -8819,6 +8955,29 @@ def unconfigure_ip_on_interface(
             f"{interface} on device {device.name}. Error:\n{e}")
 
 
+def unconfigure_interface_ipv6_addresses(device, interface):
+    """Remove all configured IPv6 addresses from an interface.
+
+    Args:
+        device (obj): Device from which to remove the IPv6 addresses.
+        interface (str): Interface whose configured IPv6 addresses are removed.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If IPv6 addresses cannot be removed.
+    """
+    commands = [f'interface {interface}', 'no ipv6 address']
+    try:
+        device.configure(commands)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f'Failed to remove IPv6 addresses from {interface} on '
+            f'{device.name}. Error:\n{e}'
+        )
+
+
 def unconfigure_interface_duplex_mode(device, interface):
     """ Unconfigures Interface duplex mode
         Args:
@@ -8980,6 +9139,26 @@ def configure_print_timestamp_for_show_command(device):
     except SubCommandFailure as e:
         raise SubCommandFailure(
             f'Failed to configure print timestamp for show command, Error:\n{e}')
+
+
+def unconfigure_print_timestamp_for_show_command(device):
+    """Remove the line-console exec prompt timestamp setting.
+
+    Args:
+        device (obj): Device object.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If unconfiguration fails.
+    """
+    try:
+        device.configure(["line console 0", "no exec prompt timestamp"])
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to remove exec prompt timestamp from line console. Error:\n{e}"
+        )
 
 
 def configure_console_default_privilege_level(device, level):
@@ -12435,4 +12614,241 @@ def configure_interface_ip_address_no_shutdown(device, interface, ip_address, ma
             f"Failed to configure ip address {ip_address} {mask} "
             f"on interface {interface} with no shutdown on device "
             f"{device.name}. Error: {e}"
+        )
+
+def configure_interface_addresses(
+    device, interface, ipv4_address=None, ipv4_mask=None, ipv6_address=None
+):
+    """Configure IPv4 and/or IPv6 addresses on an interface.
+
+    Args:
+        device (obj): Device on which to configure the interface.
+        interface (str): Interface name.
+        ipv4_address (str, optional): IPv4 address. Requires ``ipv4_mask``.
+            Defaults to None.
+        ipv4_mask (str, optional): IPv4 subnet mask. Requires ``ipv4_address``.
+            Defaults to None.
+        ipv6_address (str, optional): IPv6 address with prefix length.
+            Defaults to None.
+
+    Returns:
+        None.
+
+    Raises:
+        ValueError: If only one of ``ipv4_address`` and ``ipv4_mask`` is set,
+            or if no address is provided.
+        SubCommandFailure: If interface address configuration fails.
+    """
+    if bool(ipv4_address) != bool(ipv4_mask):
+        raise ValueError("ipv4_address and ipv4_mask must be provided together")
+    if not any((ipv4_address, ipv6_address)):
+        raise ValueError("At least one IPv4 or IPv6 address is required")
+
+    commands = [f"interface {interface}"]
+    if ipv4_address:
+        commands.append(f"ip address {ipv4_address} {ipv4_mask}")
+    if ipv6_address:
+        commands.append(f"ipv6 address {ipv6_address}")
+    try:
+        device.configure(commands)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to configure IP address on interface {interface}. Error:\n{e}"
+        ) from e
+
+
+def unconfigure_interface_addresses(device, interface, ipv4=True, ipv6=True):
+    """Remove configured IPv4 and/or IPv6 addresses from an interface.
+
+    Args:
+        device (obj): Device from which to remove interface addresses.
+        interface (str): Interface name.
+        ipv4 (bool, optional): Remove the IPv4 address. Defaults to True.
+        ipv6 (bool, optional): Remove the IPv6 address. Defaults to True.
+
+    Returns:
+        None.
+
+    Raises:
+        ValueError: If neither address family is selected.
+        SubCommandFailure: If interface address removal fails.
+    """
+    if not ipv4 and not ipv6:
+        raise ValueError("At least one address family must be selected")
+
+    commands = [f"interface {interface}"]
+    if ipv4:
+        commands.append("no ip address")
+    if ipv6:
+        commands.append("no ipv6 address")
+    try:
+        device.configure(commands)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to remove IP address from interface {interface}. Error:\n{e}"
+        ) from e
+
+
+def unconfig_switchport_voice_vlan(device, interface):
+    """ Configures switchport voice vlan on interface
+    Args:
+        device ('obj'): device to use
+        interface ('str'): interface to configure
+    Returns:
+        None
+    Raises:
+        SubCommandFailure
+    """
+    log.debug("Unconfigure switchport voice vlan on interface")
+    try:
+        device.configure([ f"interface {interface}",
+            "no switchport voice vlan"
+            ])
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            "Could not configure no switchport voice vlan. Error:\n{error}".format(
+                error=e
+            ))
+
+def configure_ip_accounting_mac_address(device, interface, direction):
+    """Enable MAC address accounting on an interface.
+
+    Args:
+        device ('obj'): Device object.
+        interface ('str'): Interface on which to enable accounting.
+        direction ('str'): Accounting direction, 'input' or 'output'.
+
+    Raises:
+        ValueError: If direction is not 'input' or 'output'.
+        SubCommandFailure: If configuration fails.
+    """
+    if direction not in ('input', 'output'):
+        raise ValueError("direction must be 'input' or 'output'")
+
+    cmd = [
+        f"interface {interface}",
+        f"ip accounting mac-address {direction}",
+    ]
+    try:
+        device.configure(cmd)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to configure MAC address accounting {direction} on "
+            f"{interface} on device {device.name}. Error:\n{e}"
+        )
+
+
+def configure_service_instance_with_second_dot1q(
+        device, interface, service_num, dot1q_num, second_dot1q_num,
+        rewrite_option=None, bridge_dom_num=None):
+    """Configure a QinQ Ethernet service instance.
+
+    Args:
+        device ('obj'): Device object.
+        interface ('str'): Physical interface for the service instance.
+        service_num ('str' or 'int'): Service instance number.
+        dot1q_num ('str' or 'int'): Outer 802.1Q VLAN ID.
+        second_dot1q_num ('str' or 'int'): Inner 802.1Q VLAN ID.
+        rewrite_option ('str', optional): Optional rewrite action.
+        bridge_dom_num ('str' or 'int', optional): Bridge-domain number.
+
+    Raises:
+        SubCommandFailure: If configuration fails.
+    """
+    cmd = [
+        f"interface {interface}",
+        f"service instance {service_num} ethernet",
+        f"encapsulation dot1q {dot1q_num} second {second_dot1q_num}",
+    ]
+    if rewrite_option:
+        cmd.append(f"rewrite {rewrite_option}")
+    if bridge_dom_num:
+        cmd.append(f"bridge-domain {bridge_dom_num}")
+
+    try:
+        device.configure(cmd)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to configure QinQ service instance {service_num} on "
+            f"{interface} on device {device.name}. Error:\n{e}"
+        )
+
+
+def configure_service_instance_mac_access_group(
+        device, interface, service_num, acl_name, acl_direction):
+    """Apply a MAC ACL inside an Ethernet service-instance submode.
+
+    Args:
+        device ('obj'): Device object.
+        interface ('str'): Physical interface for the service instance.
+        service_num ('str' or 'int'): Service instance number.
+        acl_name ('str'): MAC access-list name.
+        acl_direction ('str'): ACL direction, 'in' or 'out'.
+
+    Raises:
+        ValueError: If acl_direction is not 'in' or 'out'.
+        SubCommandFailure: If configuration fails.
+    """
+    if acl_direction not in ('in', 'out'):
+        raise ValueError("acl_direction must be 'in' or 'out'")
+
+    cmd = [
+        f"interface {interface}",
+        f"service instance {service_num} ethernet",
+        f"mac access-group {acl_name} {acl_direction}",
+    ]
+    try:
+        device.configure(cmd)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to apply MAC ACL {acl_name} {acl_direction} in service "
+            f"instance {service_num} on {interface} on device {device.name}. "
+            f"Error:\n{e}"
+        )
+
+
+def configure_interface_tunnel_mode(device, interface, tunnel_mode):
+    """Configure a tunnel mode on an interface.
+
+    Args:
+        device (obj): Device to configure.
+        interface (str): Tunnel interface name.
+        tunnel_mode (str): Tunnel mode command value (for example, ``ipv6``).
+
+    Returns:
+        None
+
+    Raises:
+        SubCommandFailure: If the interface tunnel mode cannot be configured.
+    """
+    config = [f"interface {interface}", f"tunnel mode {tunnel_mode}"]
+    try:
+        device.configure(config)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to configure tunnel mode {tunnel_mode} on "
+            f"interface {interface}. Error: {e}"
+        ) from e
+
+
+def configure_interface_tunnel_mode_gre_ip(device, tunnel_name):
+    """Configure GRE over IP mode under a tunnel interface.
+
+    Args:
+        device (obj): Device to configure.
+        tunnel_name (str): Tunnel interface name.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If the configuration fails.
+    """
+    cmd = [f"interface {tunnel_name}", "tunnel mode gre ip"]
+    try:
+        device.configure(cmd)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to configure 'tunnel mode gre ip' on interface "
+            f"{tunnel_name} on device {device.name}. Error: {e}"
         )

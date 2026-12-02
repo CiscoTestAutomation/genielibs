@@ -5,11 +5,13 @@ import logging
 import os
 import re
 import time
+from datetime import datetime, timedelta
 
 # Genie
 from genie.utils import Dq
 from genie.utils.timeout import Timeout
 from genie.metaparser.util.exceptions import SchemaEmptyParserError
+from genie.libs.sdk.libs.utils.utils import _validate_system_ready_timing
 
 log = logging.getLogger(__name__)
 
@@ -277,3 +279,77 @@ def verify_module_status(device, timeout=180, interval=30, ignore_modules=None):
     else:
         raise Exception("Modules on '{}' are not in stable state".\
                         format(device.name))
+
+def verify_system_ready(device, start_clock=None, max_time=180, check_interval=30):
+    """Wait for an NX-OS System ready log newer than a pre-trigger clock.
+
+    Args:
+        device ('obj'): Device to verify.
+        start_clock ('dict', optional): Parsed pre-trigger NX-OS show clock
+            output, containing year, month, day and time (HH:MM:SS.mmm).
+            Defaults to None, using the current boot as the boundary.
+        max_time ('int' or 'str', optional): Positive maximum polling time in
+            seconds, as an integer or integer string. Default 180.
+        check_interval ('int' or 'str', optional): Positive polling interval in
+            seconds, as an integer or integer string. Default 30.
+
+    Returns:
+        bool: True for a newer System ready event no later than the current
+            device clock, False on timeout.
+
+    Raises:
+        KeyError: Required clock or kernel uptime fields are missing.
+        ValueError: A polling time is not a positive integer or integer string,
+            or a clock timestamp or kernel uptime value is invalid.
+        SchemaEmptyParserError: Clock or kernel uptime output is empty.
+        SubCommandFailure: A device command fails.
+    """
+    max_time, check_interval = _validate_system_ready_timing(max_time, check_interval)
+    uptime = None
+    if start_clock is None:
+        uptime = device.parse('show version')['platform']['kernel_uptime']
+        start_clock = device.parse('show clock')
+    clock_format = '%Y %b %d %H:%M:%S.%f'
+    start_time = datetime.strptime(
+        '{year} {month} {day} {time}'.format(**start_clock),
+        clock_format)
+    if uptime is not None:
+        start_time -= timedelta(**{key: int(uptime[key])
+                                   for key in ('days', 'hours', 'minutes', 'seconds')})
+    ready_pattern = re.compile(
+        r'^(?P<timestamp>\d{4}\s+\w{3}\s+\d{1,2}\s+'
+        r'\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?)\s+.*\bSystem ready\s*$',
+        re.IGNORECASE)
+    timeout = Timeout(max_time, check_interval)
+    while timeout.iterate():
+        try:
+            output = device.execute("show logging logfile | include ignore-case 'System ready'")
+            parsed = device.parse('show logging logfile', output=output)
+        except SchemaEmptyParserError:
+            parsed = {}
+        current_clock = device.parse('show clock')
+        current_time = datetime.strptime(
+            '{year} {month} {day} {time}'.format(**current_clock), clock_format)
+        for line in (parsed or {}).get('logs', []):
+            match = ready_pattern.match(line)
+            if not match:
+                continue
+            timestamp = match.group('timestamp')
+            time_format = '%Y %b %d %H:%M:%S'
+            if '.' in timestamp:
+                time_format += '.%f'
+            try:
+                ready_time = datetime.strptime(timestamp, time_format)
+            except ValueError:
+                log.debug('Ignoring an invalid System ready timestamp: %s', timestamp)
+                continue
+            if start_time < ready_time <= current_time:
+                log.info('System ready at %s is between trigger start %s and device time %s',
+                         ready_time, start_time, current_time)
+                return True
+            log.debug('Ignoring System ready at %s; expected after %s and at or before %s',
+                      ready_time, start_time, current_time)
+        timeout.sleep()
+    log.warning('No System ready log newer than %s within %s seconds',
+                start_time, max_time)
+    return False

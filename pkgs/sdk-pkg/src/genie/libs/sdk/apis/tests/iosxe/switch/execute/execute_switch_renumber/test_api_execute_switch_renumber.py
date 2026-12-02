@@ -1,34 +1,21 @@
-import unittest
-from pyats.topology import loader
+from unittest import TestCase
+from unittest.mock import Mock
+
 from genie.libs.sdk.apis.iosxe.switch.execute import execute_switch_renumber
 
 
-class TestExecuteSwitchRenumber(unittest.TestCase):
-
-    @classmethod
-    def setUpClass(self):
-        testbed = """
-        devices:
-          intrepid-2:
-            connections:
-              defaults:
-                class: unicon.Unicon
-              a:
-                command: mock_device_cli --os iosxe --mock_data_dir mock_data --state connect
-                protocol: unknown
-            os: iosxe
-            platform: cat9k
-            type: INTREPID
-        """
-        self.testbed = loader.load(testbed)
-        self.device = self.testbed.devices['intrepid-2']
-        self.device.connect(
-            learn_hostname=True,
-            init_config_commands=[],
-            init_exec_commands=[]
-        )
+class TestExecuteSwitchRenumber(TestCase):
 
     def test_execute_switch_renumber(self):
-        result = execute_switch_renumber(self.device, '1', '2')
-        expected_output = None
-        self.assertEqual(result, expected_output)
+        device = Mock()
+        result = execute_switch_renumber(device, '1', '2')
+
+        self.assertIsNone(result)
+        device.execute.assert_called_once()
+        args, kwargs = device.execute.call_args
+        self.assertEqual(args, ('switch 1 renumber 2',))
+        self.assertEqual(
+            kwargs['error_pattern'],
+            ['% No such resource', '% Invalid input detected .*'],
+        )
+        self.assertIsNotNone(kwargs['reply'])

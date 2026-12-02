@@ -1,7 +1,7 @@
 """Unit tests for the IOSXR temporary transfer route feature."""
 
 import unittest
-from unittest.mock import MagicMock, call
+from unittest.mock import MagicMock, call, patch
 
 from genie.libs.filetransferutils.plugins.iosxr.fileutils import FileUtils
 from genie.libs.filetransferutils.plugins.iosxr.https.fileutils import (
@@ -585,8 +585,8 @@ class TestFileTransferConfigLifecycle(unittest.TestCase):
 class TestHttpsFileTransferConfigLifecycle(unittest.TestCase):
     """The HTTPS setup path must not strand the temporary route.
 
-    ``HTTPFileUtilsBase.file_transfer_config`` sets the clock, fetches the
-    server certificate and configures a DNS host entry and trustpoint after
+    ``HTTPFileUtilsBase.file_transfer_config`` fetches the server
+    certificate and configures a DNS host entry and trustpoint after
     the temporary route is installed. All of that has to sit inside the
     protected block: otherwise an exception raised there escapes before the
     ``finally`` is ever armed and strands the static route on the device.
@@ -607,14 +607,15 @@ class TestHttpsFileTransferConfigLifecycle(unittest.TestCase):
                     address_family='ipv4', vrf='Mgmt-vrf')
 
     def test_cleanup_on_setup_failure(self):
-        # The clock set is the first setup step after the route install.
-        self.device.execute.side_effect = Exception('clock set failed')
+        self.kwargs['destination'] = 'https://1.2.3.4/a.bin'
+        with patch.object(self.fu, 'get_certificate_details',
+                          side_effect=RuntimeError('certificate fetch failed')) as fetch:
+            with self.assertRaisesRegex(RuntimeError, 'certificate fetch failed'):
+                with self.fu.file_transfer_config(**self.kwargs):
+                    self.fail('body must not run when setup fails')
 
-        with self.assertRaises(Exception) as raised:
-            with self.fu.file_transfer_config(**self.kwargs):
-                self.fail('body must not run when setup fails')
-
-        self.assertIn('clock set failed', str(raised.exception))
+        fetch.assert_called_once_with(self.device, '1.2.3.4', 443)
+        self.device.execute.assert_not_called()
         # The route was configured, then removed despite the failure.
         self.device.api.configure_static_routing_route.assert_called_once_with(
             prefix='1.2.3.4/32', next_hop='192.0.2.1',

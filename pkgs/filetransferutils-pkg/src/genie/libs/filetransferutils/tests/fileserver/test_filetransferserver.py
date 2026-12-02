@@ -19,7 +19,7 @@ def encode_multipart_formdata(data):
     for content in data:
         body += '--{boundary}\r\n'\
             'Content-Disposition: form-data; name="filename"; filename="test.data"'\
-            '\r\n{data}\r\n'.format(data=content, boundary=boundary)
+            '\r\n\r\n{data}\r\n'.format(data=content, boundary=boundary)
 
     body += '--{boundary}--\r\n'.format(boundary=boundary)
     content_type = "multipart/form-data; boundary={}".format(boundary)
@@ -159,6 +159,41 @@ class TestFileServer(unittest.TestCase):
                 with open(os.path.join(td, 'test_1.txt'), 'rb') as f:
                     test_data = f.read().decode()
                 self.assertEqual(test_data, orig_data[1])
+
+    def test_http_upload_creates_nested_directories(self):
+        with tempfile.TemporaryDirectory() as td:
+            with FileServer(protocol='http', subnet='127.0.0.1/32', path=td) as fs:
+                base_url = 'http://{u}:{p}@localhost:{port}'.format(
+                    port=fs['port'],
+                    u=fs['credentials']['http']['username'],
+                    p=to_plaintext(fs['credentials']['http']['password']))
+                put = requests.put(
+                    f'{base_url}/put/nested/raw.txt', data=b'raw payload')
+                self.assertEqual(put.status_code, 201)
+                with open(os.path.join(td, 'put', 'nested', 'raw.txt'), 'rb') as f:
+                    self.assertEqual(f.read(), b'raw payload')
+
+                data, content_type = encode_multipart_formdata('multipart payload')
+                post = requests.post(
+                    f'{base_url}/post/nested/form.txt',
+                    data=data,
+                    headers={'Content-type': content_type})
+                self.assertEqual(post.status_code, 201)
+                with open(os.path.join(td, 'post', 'nested', 'form.txt'), 'rb') as f:
+                    self.assertEqual(f.read(), b'multipart payload')
+
+    def test_http_upload_rejects_decoded_parent_paths(self):
+        with tempfile.TemporaryDirectory() as td:
+            with FileServer(protocol='http', subnet='127.0.0.1/32', path=td) as fs:
+                base_url = 'http://{u}:{p}@localhost:{port}'.format(
+                    port=fs['port'],
+                    u=fs['credentials']['http']['username'],
+                    p=to_plaintext(fs['credentials']['http']['password']))
+                for method in (requests.put, requests.post):
+                    response = method(
+                        f'{base_url}/%2e%2e/outside.txt', data=b'must not escape')
+                    self.assertEqual(response.status_code, 403)
+                self.assertFalse(os.path.exists(os.path.join(td, '..', 'outside.txt')))
 
     def test_scp_multiple_host_keys(self):
         """Test SCP server generates both RSA and Ed25519 host keys"""

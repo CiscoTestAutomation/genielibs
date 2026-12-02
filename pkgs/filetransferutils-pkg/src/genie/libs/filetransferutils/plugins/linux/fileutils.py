@@ -36,6 +36,6 @@ class FileUtils(FileUtilsDeviceBase):
         else:
             raise NotImplementedError('Only SFTP and SCP protocols are supported for linux')
 
-        super().copyfile(source=source, destination=destination,
+        return super().copyfile(source=source, destination=destination,
             timeout_seconds=timeout_seconds, cmd=cmd, used_server=used_server,
             *args, **kwargs)

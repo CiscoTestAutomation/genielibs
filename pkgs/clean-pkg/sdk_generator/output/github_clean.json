@@ -43,7 +43,7 @@
     "module_name": "stages.stages",
     "package": "genie.libs.clean",
     "uid": "ApplyConfiguration",
-    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L2795"
+    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L2796"
   },
   "ApplyGlobalConfiguration": {
     "folders": {
@@ -107,7 +107,7 @@
     "module_name": "stages.stages",
     "package": "genie.libs.clean",
     "uid": "BackupFileOnDevice",
-    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L3159"
+    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L3160"
   },
   "ChangeBootVariable": {
     "folders": {
@@ -195,7 +195,7 @@
           "os": "iosxe"
         },
         "uid": "ChangeBootVariable",
-        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L56"
+        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L57"
       },
       "nxos": {
         "doc": "This stage configures boot variables of the device using the following steps:\n\n    - Delete existing boot variables.\n    - Configure boot variables using the provided 'images'.\n    - Write memory.\n    - Verify the boot variables are as expected.\n\nStage Schema\n------------\nchange_boot_variable:\n\n    images:\n\n        kickstart (list, optional): The kickstart image file\n\n        system (list): The system image file\n\n    copy_vdc_all (bool, optional): If True copy onto all VDCs. Defaults to False.\n\n    timeout (int, optional): Execute timeout in seconds. Defaults to 300.\n\n    max_time (int, optional): Maximum time in seconds allowed for verifications.\n        Defaults to 300.\n\n    check_interval (int, optional): How often to check verifications in seconds.\n        Defaults to 60.\n\n    standby_copy_max_time (int, optional): Maximum time in seconds allowed for\n        copying to standby RP. Defaults to 300.\n\n    standby_copy_check_interval (int, optional): How often to check if the copy\n        to the standby RP is complete. Defaults to 20.\n\n    current_running_image (bool, optional): Set the boot variable to the currently\n        running image from the show version command instead of the image provided.\n        Defaults to False.\n\nExample\n-------\nchange_boot_variable:\n    images:\n        kickstart: bootflash:/kisckstart.gbin\n        system: bootflash:/system.gbin\n    copy_vdc_all: True\n    timeout: 150\n    max_time: 300\n    check_interval: 20\n    standby_copy_max_time: 100\n    standby_copy_check_interval: 10\n",
@@ -224,7 +224,7 @@
     }
   },
   "ConfigureInterfaces": {
-    "doc": "This stage configures interfaces on the device.\n\n    This stages uses genie Conf objects and build_config() API to configure\n    interfaces on devices.\n\nStage Schema\n------------\nconfigure_interfaces:\n    interfaces:\n        <interfaces>:  # regex, default: '.*'\n            attributes ('list', optional):  List of interface attributes to configure.\n                Default: [enabled, speed, breakout]\n\nExample\n-------\nconfigure_interfaces:\n    interfaces:\n        <interface>:   # regex\n            attributes:\n                - enabled\n                - speed\n                - ipv4\n",
+    "doc": "This stage configures interfaces on the device.\n\n    This stages uses genie Conf objects and build_config() API to configure\n    interfaces on devices.\n    The stage is skipped when no configuration is generated.\n\nStage Schema\n------------\nconfigure_interfaces:\n    interfaces:\n        <interfaces>:  # regex, default: '.*'\n            attributes ('list', optional):  List of interface attributes to configure.\n                Default: [enabled, speed, breakout]\n\nExample\n-------\nconfigure_interfaces:\n    interfaces:\n        <interface>:   # regex\n            attributes:\n                - enabled\n                - speed\n                - ipv4\n",
     "folders": {
       "linux": {
         "doc": "Linux-specific ConfigureInterfaces stage.\n\n    Linux devices do not have a 'configure terminal' mode, so configuration\n    lines are sent one at a time via execute() (shell commands via iproute2).\n    ",
@@ -240,10 +240,10 @@
     "module_name": "stages.stages",
     "package": "genie.libs.clean",
     "uid": "ConfigureInterfaces",
-    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L4416"
+    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L4424"
   },
   "ConfigureManagement": {
-    "doc": "This stage configures the management IP settings on the device.\n\nStage Schema\n------------\nconfigure_management:\n\n        address ('dict', optional):  Address(es) to configure on the device (syntax: address/mask) (optional)\n            ipv4 ('str') or ('list'): ipv4 address\n            ipv6 ('str') or ('list'): ipv6 address\n\n        gateway: (dict, optional) Gateway address(es) for default route\n            ipv4 ('str') or ('list'): ipv4 gateway address\n            ipv6 ('str') or ('list'): ipv6 gateway address\n\n        vrf (str, optional): VRF to use for management interface\n\n        interface (str, optional): Management interface to use\n\n        routes ('dict', optional):\n           ipv4 (list of 'dict'): ipv4 routes\n              - subnet: (str) subnet including mask\n                next_hop: (str) next_hop for this subnet\n           ipv6 (list of 'dict'): ipv6 routes\n              - subnet: (str) subnet including mask\n                next_hop: (str) next_hop for this subnet\n\n        dhcp_timeout ('int', optional): DHCP timeout in seconds (default: 30)\n\n        protocols ('list', optional): [list of protocols]\n\n        set_hostname (bool): Configure device hostname (default: True)\n        alias_as_hostname (bool): When used with `set_hostname`, will use the\n            alias as the hostname. (default: False)\n\n        config_stable_time (int, optional): Max time in seconds allowed for the\n            configuration to stabilize. Defaults to 10.\n\n\nExample\n-------\nconfigure_management:\n    vrf: Mgmt-vrf\n\n",
+    "doc": "This stage configures the management IP settings on the device.\n\nStage Schema\n------------\nconfigure_management:\n\n        address ('dict', optional):  Address(es) to configure on the device (syntax: address/mask) (optional)\n            ipv4 ('str') or ('list'): ipv4 address\n            ipv6 ('str') or ('list'): ipv6 address\n\n        gateway: (dict, optional) Gateway address(es) for default route\n            ipv4 ('str') or ('list'): ipv4 gateway address\n            ipv6 ('str') or ('list'): ipv6 gateway address\n\n        vrf (str, optional): VRF to use for management interface\n\n        interface (str, optional): Layer 3 management interface\n\n        physical_interface (str, optional): Port connected to the management network\n\n        switchport (str, optional): Management port mode, access, trunk, or 'no'\n\n        vlan (int or str, optional): VLAN ID for access or trunk mode\n\n        media_type (str, optional): Physical management port media type\n\n        routes ('dict', optional):\n           ipv4 (list of 'dict'): ipv4 routes\n              - subnet: (str) subnet including mask\n                next_hop: (str) next_hop for this subnet\n           ipv6 (list of 'dict'): ipv6 routes\n              - subnet: (str) subnet including mask\n                next_hop: (str) next_hop for this subnet\n\n        dhcp_timeout ('int', optional): DHCP timeout in seconds (default: 30)\n\n        protocols ('list', optional): [list of protocols]\n\n        set_hostname (bool): Configure device hostname (default: True)\n        alias_as_hostname (bool): When used with `set_hostname`, will use the\n            alias as the hostname. (default: False)\n\n        config_stable_time (int, optional): Max time in seconds allowed for the\n            configuration to stabilize. Defaults to 10.\n\n\nExample\n-------\nconfigure_management:\n    interface: Vlan11\n    physical_interface: GigabitEthernet1/11\n    switchport: access\n    vlan: 11\n\n",
     "folders": {
       "cheetah": {
         "folders": {
@@ -266,7 +266,7 @@
     "module_name": "stages.stages",
     "package": "genie.libs.clean",
     "uid": "ConfigureManagement",
-    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L4194"
+    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L4195"
   },
   "ConfigureNetconfYang": {
     "folders": {
@@ -278,7 +278,7 @@
           "os": "iosxe"
         },
         "uid": "ConfigureNetconfYang",
-        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L5030"
+        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L5088"
       }
     }
   },
@@ -292,7 +292,7 @@
           "os": "iosxe"
         },
         "uid": "ConfigureReplace",
-        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L4083"
+        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L4120"
       }
     }
   },
@@ -375,7 +375,7 @@
           "os": "iosxe"
         },
         "uid": "Connect",
-        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L4160"
+        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L4197"
       },
       "linux": {
         "folders": {
@@ -406,7 +406,7 @@
     "module_name": "stages.stages",
     "package": "genie.libs.clean",
     "uid": "CopyRunToFlash",
-    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L4137"
+    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L4138"
   },
   "CopyToDevice": {
     "doc": "This stage will copy an image to a device from a networked location.\n\nStage Schema\n------------\ncopy_to_device:\n\n    origin:\n\n        files (list): Image files location on the server.\n\n        hostname (str): Hostname or address of the server.\n\n    destination:\n\n        directory (str): Directory on the device to copy the images to.\n\n        standby_directory (str, optional): Standby directory on the device\n            to copy the images to. Defaults to None.\n\n    protocol (str): Protocol used for copy operation.\n\n    connection_alias (str): Connection alias to use\n\n    verify_num_images (bool, optional): Verify number of images provided by\n        user for clean is correct. Defaults to True.\n\n    expected_num_images (int, optional): Number of images expected to be\n        provided by user for clean. Defaults to 1.\n\n    vrf (str, optional): Vrf used to copy. Defaults to an empty string.\n\n    timeout (int, optional): Copy operation timeout in seconds. Defaults to 300.\n\n    compact (bool, optional): Compact copy mode if supported by the device.\n        Defaults to False.\n\n    protected_files (list, optional): File patterns that should not be deleted.\n        Defaults to None.\n\n    overwrite (bool, optional): Overwrite the file if a file with the same\n        name already exists. Defaults to False.\n\n    overwrite_if_size_different (bool, optional): Overwrite the file if a file with\n        the same name exists but size is different. Defaults to False.\n\n    skip_deletion (bool, optional): Do not delete any files even if there isn't\n        any space on device. Defaults to False.\n\n    copy_attempts (int, optional): Number of times to attempt copying image\n        files. Defaults to 1 (no retry).\n\n    copy_attempts_sleep (int, optional): Number of seconds to sleep between\n        copy_attempts. Defaults to 30.\n\n    check_file_stability (bool, optional): Verifies that the file size is not\n        changing. This ensures the image is not actively being copied.\n        Defaults to False.\n\n    stability_check_tries (int, optional): Max number of checks that can be\n        done when checking file stability. Defaults to 3.\n\n    stability_check_delay (int, optional): Delay between tries when checking\n        file stability in seconds. Defaults to 2.\n\n    min_free_space_percent ('int', optional) : Percentage of total disk space\n        that must be free. If specified the percentage is not free then the\n        stage will attempt to delete unprotected files to reach the minimum\n        percentage. Defaults to None.\n\n    use_kstack (bool, optional): Use faster version of copy with limited options.\n        Defaults to False.\n\n    interface (str, optional): The interface to use for file transfers, may be needed\n        for copying files on some IOSXE platforms, such as ASR1K when using a VRF\n        Defaults to None\n\n    unique_file_name (bool, optional): Appends a random six-digit number to\n        the end of the image name. Defaults to False.\n\n    unique_number: (int, optional): Appends the provided number to the end of\n        the image name. Defaults to None. Requires unique_file_name is True\n        to be applied.\n\n    rename_images: (str, optional): Rename the image to the provided name.\n        If multiple files exist then an incrementing number is also appended.\n        Defaults to None\n\n    prompt_recovery(bool, optional): Enable the prompt recovery when the  execution\n        command timeout. Defaults to False.\n\nExample\n-------\ncopy_to_device:\n    origin:\n        hostname: server-1\n        files:\n            - /home/cisco/asr1k.bin\n    destination:\n        directory: harddisk:/\n    protocol: sftp\n    timeout: 300\n",
@@ -429,13 +429,13 @@
           "os": "iosxe"
         },
         "uid": "CopyToDevice",
-        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L2915"
+        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L2908"
       }
     },
     "module_name": "stages.stages",
     "package": "genie.libs.clean",
     "uid": "CopyToDevice",
-    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L800"
+    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L801"
   },
   "CopyToLinux": {
     "doc": "This stage copies an image to a location on a linux device. It can keep\nthe original name or modify the name as required.\n\nStage Schema\n------------\ncopy_to_linux:\n\n    origin:\n\n        files (list): Location of file on the origin server.\n\n        hostname (str, optional): Hostname or address of the origin server.\n            If not provided the file is treated as a local file on the\n            execution host.\n\n    destination:\n\n        directory (str): Directory that the file will be copied to.\n\n        hostname (str, optional): Hostname or address of the origi server.\n            If not provided the directory is treated as a local directory on the\n            execution host. This key is only optional if the hostname under\n            origin is not provided.\n\n    protocol (str, optional): Protocol used for the copy operation. Defaults to\n        sftp.\n\n    overwrite (bool, optional): Overwrite the file if a file with the same\n        name already exists. Defaults to False.\n\n    timeout (int, optional): Copy operation timeout in seconds. Defaults to 300.\n\n    check_image_length (bool, optional): Check if the length of the image name\n        exceeds the image_length_limit. Defaults to False.\n\n    image_length_limit (int, optional): Maximum length of the image name.\n        Defaults to 63.\n\n    append_hostname (bool, optional): Append hostname to the end of the image\n        name during copy. Defaults to False.\n\n    copy_attempts (int, optional): Number of times to attempt copying image\n        files. Defaults to 1 (no retry).\n\n    copy_attempts_sleep (int, optional): Number of seconds to sleep between\n        copy_attempts. Defaults to 30.\n\n    check_file_stability (bool, optional): Verifies that the file size is not\n        changing. This ensures the image is not actively being copied.\n        Defaults to False.\n\n    unique_file_name (bool, optional): Appends a random six-digit number to\n        the end of the image name. Defaults to False.\n\n    unique_number: (int, optional): Appends the provided number to the end of\n        the image name. Defaults to None.\n\n    rename_images: (str, optional): Rename the image to the provided name.\n        If multiple files exist then an incrementing number is also appended.\n        Defaults to None\n\nExample\n-------\ncopy_to_linux:\n    protocol: sftp\n    origin:\n        hostname: server-1\n        files:\n        - /home/cisco/kickstart.bin\n        - /home/cisco/system.bin\n    timeout: 300\n    destination:\n        hostname: file-server\n        directory: /auto/tftp-ssr/\n    copy_attempts: 2\n    check_file_stability: True\n    unique_file_name: True\n\n",
@@ -451,7 +451,7 @@
     "module_name": "stages.stages",
     "package": "genie.libs.clean",
     "uid": "DeleteBackupFromDevice",
-    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L3261"
+    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L3262"
   },
   "DeleteFiles": {
     "doc": "Delete files from the device.\n\nUses the `delete_files` device API.\n\nStage Schema\n------------\ndelete_files:\n\n    files (list): List of files including location.\n\n    regex (bool, optional): If regex is used in the file names, set to True. Default False.\n\n    timeout (int, optional): Timeout in seconds for deleting files. Defaults to 3600.\n\nExample\n-------\ndelete_files:\n    files:\n        - flash:core/*.gz\n        - crashinfo/*.tar.gz\n",
@@ -459,7 +459,7 @@
     "module_name": "stages.stages",
     "package": "genie.libs.clean",
     "uid": "DeleteFiles",
-    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L3524"
+    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L3525"
   },
   "DeleteFilesFromServer": {
     "doc": "This stage deletes files from a server.\n\nStage Schema\n------------\ndelete_files_from_server:\n\n    server (str, optional): Hostname or address of the server. If not provided,\n        uses the same server from copy_to_linux (if applicable).\n\n    files (list, optional): List of files to delete. If not provided, uses the\n        same files from copy_to_linux (if applicable).\n\n    protocol (str, optional): Protocol used for deletion. Only ftp or sftp is\n        supported. Defaults to sftp.\n\nExample\n-------\ndelete_files_from_server:\n    server: 1.1.1.1\n    files:\n        - /home/cisco/kickstart.bin\n    protocol: sftp\n\n",
@@ -467,7 +467,7 @@
     "module_name": "stages.stages",
     "package": "genie.libs.clean",
     "uid": "DeleteFilesFromServer",
-    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L3393"
+    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L3394"
   },
   "EraseApConfiguration": {
     "folders": {
@@ -500,7 +500,7 @@
           "os": "iosxe"
         },
         "uid": "EraseCertificates",
-        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L5391"
+        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L5449"
       }
     }
   },
@@ -510,7 +510,7 @@
     "module_name": "stages.stages",
     "package": "genie.libs.clean",
     "uid": "ExecuteCommand",
-    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L2727"
+    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L2728"
   },
   "ExpandImage": {
     "folders": {
@@ -630,7 +630,7 @@
           "os": "iosxe"
         },
         "uid": "InstallImage",
-        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L698"
+        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L699"
       },
       "iosxr": {
         "folders": {
@@ -692,7 +692,7 @@
           "os": "iosxe"
         },
         "uid": "InstallPackages",
-        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L2105"
+        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L2098"
       }
     }
   },
@@ -706,7 +706,7 @@
           "os": "iosxe"
         },
         "uid": "InstallRemoveInactive",
-        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L586"
+        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L587"
       }
     }
   },
@@ -720,7 +720,7 @@
           "os": "iosxe"
         },
         "uid": "InstallRemoveSmu",
-        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L1601"
+        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L1594"
       }
     }
   },
@@ -734,7 +734,7 @@
           "os": "iosxe"
         },
         "uid": "InstallSmu",
-        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L1870"
+        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L1863"
       }
     }
   },
@@ -801,7 +801,7 @@
     "module_name": "stages.stages",
     "package": "genie.libs.clean",
     "uid": "PowerCycle",
-    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L3982"
+    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L3983"
   },
   "PrimeAp": {
     "folders": {
@@ -830,7 +830,7 @@
     "module_name": "stages.stages",
     "package": "genie.libs.clean",
     "uid": "RecoveryImage",
-    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L1638"
+    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L1639"
   },
   "RegisterAp": {
     "folders": {
@@ -871,13 +871,13 @@
           "os": "iosxe"
         },
         "uid": "Reload",
-        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L2199"
+        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L2192"
       }
     },
     "module_name": "stages.stages",
     "package": "genie.libs.clean",
     "uid": "Reload",
-    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L2546"
+    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L2547"
   },
   "ResetConfiguration": {
     "folders": {
@@ -889,7 +889,7 @@
           "os": "iosxe"
         },
         "uid": "ResetConfiguration",
-        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L4433"
+        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L4470"
       }
     }
   },
@@ -899,7 +899,7 @@
     "module_name": "stages.stages",
     "package": "genie.libs.clean",
     "uid": "RevertVmSnapshot",
-    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L3609"
+    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L3610"
   },
   "RommonBoot": {
     "folders": {
@@ -933,7 +933,7 @@
           "os": "iosxe"
         },
         "uid": "RommonBoot",
-        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L2572"
+        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L2565"
       }
     }
   },
@@ -961,14 +961,14 @@
   "SetControllerMode": {
     "folders": {
       "iosxe": {
-        "doc": "Set controller mode\n\n    Stage Schema\n    ------------\n    set_controller_mode:\n\n        mode (str, optional): `enable` or `disable`. Defaults to `enable`\n\n        reload_timeout (int, optional): maximum time to wait for reload.\n            Defaults to 600 secs\n\n        via (str, optional): connection from the testbed to use for internal\n            reconnects. If omitted, the stage reuses the current connection's\n            via when available, then falls back to normal pyATS connection\n            selection.\n\n        delete_inactive_versions (bool, optional): delete non active version after\n            changing image. Defaults to True\n\n    Example\n    -------\n    set_controller_mode:\n        mode: enable\n        reload_timeout: 600\n        via: a\n        delete_inactive_versions: True\n    ",
+        "doc": "Set controller mode\n\n    Stage Schema\n    ------------\n    set_controller_mode:\n\n        mode (str, optional): `enable` or `disable`. Defaults to `enable`\n\n        reload_timeout (int, optional): maximum time to wait for reload.\n            Defaults to 600 secs\n\n        via (str, optional): connection from the testbed to use for internal\n            reconnects. If omitted, the stage reuses the current connection's\n            via when available, then falls back to normal pyATS connection\n            selection.\n\n        connection_timeout (int, optional): timeout for each internal reconnect.\n            Defaults to 600 seconds.\n\n        prompt_recovery (bool, optional): recover a silent console during\n            internal reconnects. Defaults to True.\n\n        delete_inactive_versions (bool, optional): delete non active version after\n            changing image. Defaults to True\n\n    Example\n    -------\n    set_controller_mode:\n        mode: enable\n        reload_timeout: 600\n        via: a\n        delete_inactive_versions: True\n    ",
         "module_name": "stages.iosxe.stages",
         "package": "genie.libs.clean",
         "tokens": {
           "os": "iosxe"
         },
         "uid": "SetControllerMode",
-        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L4704"
+        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L4741"
       }
     }
   },
@@ -1049,7 +1049,7 @@
           "os": "iosxe"
         },
         "uid": "TftpBoot",
-        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L232"
+        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L233"
       },
       "iosxr": {
         "doc": "This stage boots a new image onto your device using the tftp booting\nmethod.\n\nStage Schema\n------------\ntftp_boot:\n\n    image (list): Image to boot with\n\n    ip_address (list): Management ip address to configure to reach to the\n        tftp server\n\n    subnet_mask (str): Management subnet mask\n\n    gateway (str): Management gateway\n\n    tftp_server (str): Tftp server that is reachable with management interface\n\n    timeout (int, optional): Max time during which tftp boot must\n        complete. Defaults to 600.\n\n    config_reg_timeout (int, optional): Max time to set config-register.\n        Defaults to 30.\n\n    device_reload_sleep (int, optional): Time in seconds to wait after\n        reloading the device. Defaults to 20.\n\n    recovery_username (str, optional): Enable username for device\n        required after bootup. Defaults to None.\n\n    recovery_password (str, optional): Enable password for device\n        required after bootup. Defaults to None.\n\nExample\n-------\ntftp_boot:\n    image:\n        - /auto/some-location/that-this/image/asr9k-mini-px.vm\n    ip_address: [10.1.7.126, 10.1.7.127]\n    gateway: 10.1.7.1\n    subnet_mask: 255.255.255.0\n    tftp_server: 11.1.7.251\n    timeout: 1200\n    config_reg_timeout: 60\n    device_reload_sleep: 300\n    recovery_username: admin\n    recovery_password: nbv_12345\n\nNote: There is more than one ip address, one for each supervisor.\n",
@@ -1226,7 +1226,7 @@
           "os": "iosxe"
         },
         "uid": "VerifyNetconfProcesses",
-        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L5252"
+        "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/iosxe/stages.py#L5310"
       }
     }
   },
@@ -1284,7 +1284,7 @@
     "module_name": "stages.stages",
     "package": "genie.libs.clean",
     "uid": "VerifyRunningImage",
-    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L2982"
+    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L2983"
   },
   "VerifyWirelessProcess": {
     "folders": {
@@ -1341,7 +1341,7 @@
     "module_name": "stages.stages",
     "package": "genie.libs.clean",
     "uid": "WriteErase",
-    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L2503"
+    "url": "https://github.com/CiscoTestAutomation/genielibs/tree/main/pkgs/clean-pkg/src/genie/libs/clean/stages/stages.py#L2504"
   },
   "token_order": [
     "origin",

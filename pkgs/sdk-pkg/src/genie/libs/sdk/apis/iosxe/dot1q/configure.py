@@ -96,12 +96,15 @@ def configure_subinterface_dot1q_encapsulation(
     ip_address=None,
     mask=None,
     no_shutdown=False,
+    subinterface_number=None,
 ):
     """ configure subinterface dot1q encapsulation
         Args:
             device ('obj')    : device to use
             interface ('str') : interface name
             vlan ('str')      : vlan id
+            subinterface_number ('str', optional): subinterface number. When
+                omitted, the VLAN ID is used as the subinterface number.
             vrf_name ('str', optional): VRF name for ip vrf forwarding
             ip_address ('str', optional): IPv4 address to configure
             mask ('str', optional): IPv4 subnet mask
@@ -114,7 +117,8 @@ def configure_subinterface_dot1q_encapsulation(
     if ip_address and not mask:
         raise ValueError("mask must be provided when ip_address is provided")
 
-    cmd = [f"interface {interface}.{vlan}",
+    subinterface = subinterface_number or vlan
+    cmd = [f"interface {interface}.{subinterface}",
            f"encapsulation dot1q {vlan}"]
     if vrf_name:
         cmd.append(f"ip vrf forwarding {vrf_name}")

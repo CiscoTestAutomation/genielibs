@@ -220,37 +220,37 @@ class ImageHandler(BaseImageHandler, ImageLoader):
                     )
 
     def update_tftp_boot(self, number=""):
-        """Update clean section 'tftp_boot' with image information"""
+        """Fill the TFTP boot image, preserving configured values unless overriding."""
         tftp_boot = self.device.clean.setdefault("tftp_boot" + number, {})
-        if self.override_stage_images:
-            tftp_boot.update({"image": self.image})
-        else:
-            tftp_boot.setdefault("image", self.image)
+        self._update_image_value(tftp_boot, "image", self.image)
 
     def update_rommon_boot(self, number=""):
-        """Update clean section 'rommon_boot' with image information"""
+        """Fill the ROMMON boot image, preserving configured values unless overriding."""
         rommon_boot = self.device.clean.setdefault("rommon_boot" + number, {})
-        if self.override_stage_images:
-            rommon_boot.update({"image": self.image})
-        else:
-            rommon_boot.setdefault("image", self.image)
+        self._update_image_value(rommon_boot, "image", self.image)
+
+    def _update_image_value(self, section, key, value):
+        """Set the image value when overriding or when it is unset.
+
+        With overrides disabled, missing keys, ``None``, and empty strings are
+        treated as unset; other configured values are preserved.
+        """
+        if self.override_stage_images or section.get(key) in (None, ""):
+            section[key] = value
 
     def update_copy_to_linux(self, number=""):
-        """Update clean section 'copy_to_linux' with image information"""
+        """Fill copy-to-Linux files, preserving configured values unless overriding."""
 
         origin = self.device.clean.setdefault("copy_to_linux" + number, {}).setdefault(
             "origin", {}
         )
 
-        if self.override_stage_images:
-            origin.update({"files": self.image + self.smu + self.packages + self.other})
-        else:
-            origin.setdefault(
-                "files", self.image + self.smu + self.packages + self.other
-            )
+        self._update_image_value(
+            origin, "files", self.image + self.smu + self.packages + self.other
+        )
 
     def update_copy_to_device(self, number=""):
-        """Update clean stage 'copy_to_device' with image information"""
+        """Fill copy-to-device files, preserving configured values unless overriding."""
 
         origin = self.device.clean.setdefault("copy_to_device" + number, {}).setdefault(
             "origin", {}
@@ -258,7 +258,7 @@ class ImageHandler(BaseImageHandler, ImageLoader):
 
         # by checking if 'override_stage_images' is set and whether 'copy_to_linux'
         # was previously executed. It modifies the 'origin' dict accordingly.
-        if self.override_stage_images:
+        if self.override_stage_images or origin.get("files") is None:
             if "copy_to_linux" in self.history and self.image:
                 copy_to_linux = self.device.clean.get("copy_to_linux", {})
                 directory = copy_to_linux.get("destination", {}).get("directory")
@@ -276,76 +276,55 @@ class ImageHandler(BaseImageHandler, ImageLoader):
             else:
                 origin.update({"files": self.image + self.smu + self.packages + self.other})
         else:
-            origin.setdefault(
-                "files", self.image + self.smu + self.packages + self.other
+            self._update_image_value(
+                origin, "files", self.image + self.smu + self.packages + self.other
             )
 
     def update_change_boot_variable(self, number=""):
-        """Update clean stage 'change_boot_variable' with image information"""
+        """Fill boot-variable images, preserving configured values unless overriding."""
 
         change_boot_variable = self.device.clean.setdefault(
             "change_boot_variable" + number, {}
         )
-        if self.override_stage_images:
-            change_boot_variable.update({"images": self.image})
-        else:
-            change_boot_variable.setdefault("images", self.image)
+        self._update_image_value(change_boot_variable, "images", self.image)
 
     def update_expand_image(self, number=""):
-        """Update clean stage 'expand_image' with image information"""
+        """Fill the expand-image value, preserving it unless unset or overridden."""
 
         expand_image = self.device.clean.setdefault("expand_image" + number, {})
-        if self.override_stage_images:
-            expand_image.update({"image": self.image})
-        else:
-            expand_image.setdefault("image", self.image)
+        self._update_image_value(expand_image, "image", self.image)
 
     def update_verify_running_image(self, number=""):
-        """Update clean stage 'verify_running_image' with image information"""
+        """Fill verification images, preserving configured values unless overriding."""
         verify_running_image = self.device.clean.setdefault(
             "verify_running_image" + number, {}
         )
 
         if verify_running_image.get("verify_md5"):
-            if self.override_stage_images:
-                verify_running_image.update({"images": self.original_image})
-            else:
-                verify_running_image.setdefault("images", self.original_image)
+            self._update_image_value(verify_running_image, "images", self.original_image)
         else:
-            if self.override_stage_images:
-                verify_running_image.update({"images": self.image})
-            else:
-                verify_running_image.setdefault("images", self.image)
+            self._update_image_value(verify_running_image, "images", self.image)
 
     def update_install_image(self, number=""):
-        """Update clean stage 'install_image' with image information"""
+        """Fill install images, preserving configured values unless overriding."""
 
         install_image = self.device.clean.setdefault("install_image" + number, {})
-        if self.override_stage_images:
-            install_image.update({"images": self.image})
-        else:
-            install_image.setdefault("images", self.image)
+        self._update_image_value(install_image, "images", self.image)
 
     def update_install_smu(self, number=""):
-        """Update clean stage 'install_smu' with smu image information"""
+        """Fill SMU images, preserving configured values unless overriding."""
 
         install_smu = self.device.clean.setdefault("install_smu" + number, {})
-        if self.override_stage_images:
-            install_smu.update({"images": self.smu})
-        else:
-            install_smu.setdefault("images", self.smu)
+        self._update_image_value(install_smu, "images", self.smu)
 
     def update_install_packages(self, number=""):
-        """Update clean stage 'install_packages' with package information"""
+        """Fill package images, preserving configured values unless overriding."""
 
         install_packages = self.device.clean.setdefault("install_packages" + number, {})
-        if self.override_stage_images:
-            install_packages.update({"packages": self.packages})
-        else:
-            install_packages.setdefault("packages", self.packages)
+        self._update_image_value(install_packages, "packages", self.packages)
 
     def update_reload(self, number=""):
-        """Update reload stage reload_service_args.image with image information
+        """Set the reload image after copying it to the device.
 
         Only updates image info if `copy_to_device` stage was executed.
         """
@@ -356,11 +335,8 @@ class ImageHandler(BaseImageHandler, ImageLoader):
             reload_service_args["image"] = self.image[0]
 
     def update_install_remove_inactive(self, number=""):
-        """Update install_remove_inactive stage images with image information"""
+        """Fill cleanup-stage images, preserving configured values unless overriding."""
         install_remove_inactive = self.device.clean.setdefault(
             "install_remove_inactive" + number, {}
         )
-        if self.override_stage_images:
-            install_remove_inactive.update({"images": self.image})
-        else:
-            install_remove_inactive.setdefault("images", self.image)
+        self._update_image_value(install_remove_inactive, "images", self.image)

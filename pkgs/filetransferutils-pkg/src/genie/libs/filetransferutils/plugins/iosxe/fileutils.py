@@ -1,5 +1,9 @@
 """ File utils base class for XE devices. """
 import logging
+import ipaddress
+import re
+from urllib.parse import urlsplit
+from genie.libs.parser.utils.common import Common
 
 # Parent inheritance
 from .. import FileUtils as FileUtilsDeviceBase
@@ -36,10 +40,15 @@ class FileUtils(FileUtilsDeviceBase):
                     The number of seconds to wait before aborting the operation
                 vrf: `str`
                     Vrf to be used during copy operation
+                    HTTP/S binds a verified source interface in this VRF instead
+                    of adding a VRF token to the copy command.
 
             Returns
             -------
-                `None`
+                `str` or `dict`
+                    Device command output by default. When ``return_result``
+                    is passed as ``True``, transfer metadata and the resolved
+                    destination are returned.
 
             Raises
             ------
@@ -76,6 +85,36 @@ class FileUtils(FileUtilsDeviceBase):
         # use a device passed as an argument, or the device saved as an
         # attribute
         device = kwargs.get('device') or getattr(self, 'device', None)
+        http_transfer = any(urlsplit(location).scheme.lower() in ('http', 'https')
+                            for location in (source, destination))
+        if http_transfer and vrf:
+            if device is None:
+                raise ValueError('HTTP/S VRF copy requires a device')
+            device = getattr(device, 'device', device)
+            kwargs['device'] = device
+            management = getattr(device, 'management', {}) or {}
+            interface = kwargs.get('interface')
+            if interface is None:
+                interface = management.get('interface')
+            if interface is None:
+                mgmt_ip = management.get('address', {}).get('ipv4')
+                if not isinstance(mgmt_ip, str) or not mgmt_ip:
+                    raise ValueError('HTTP/S VRF copy requires an explicit or management interface, or management IPv4')
+                address = ipaddress.ip_interface(mgmt_ip)
+                if address.version != 4:
+                    raise ValueError('Management interface inference requires IPv4; supply interface explicitly')
+                interface = device.api.get_mgmt_interface(mgmt_ip=str(address.ip))
+            if not isinstance(interface, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9./:_-]*', interface):
+                raise ValueError('HTTP/S VRF copy requires one valid source interface')
+            interface = Common.convert_intf_name(interface, ignore_case=True)
+            members = device.api.get_interface_interfaces_under_vrf(vrf=vrf)
+            if (not isinstance(members, (list, tuple)) or not members or
+                    any(not isinstance(member, str) or
+                        not re.fullmatch(r'[A-Za-z][A-Za-z0-9./:_-]*', member) for member in members)):
+                raise ValueError('Could not verify interfaces under requested HTTP/S transfer VRF')
+            if interface not in {Common.convert_intf_name(member, ignore_case=True) for member in members}:
+                raise ValueError('HTTP/S source interface does not belong to requested VRF')
+            kwargs['interface'] = interface
 
         # update source and destination with the valid address from testbed
         source = self.validate_and_update_url(source,
@@ -98,23 +137,20 @@ class FileUtils(FileUtilsDeviceBase):
         destination = self._resolve_server_route_url(destination, device=device)
 
         # copy flash:/memleak.tcl ftp://10.1.0.213//auto/tftp-ssr/memleak.tcl
-        cmd = 'copy {f} {t}'.format(f=source, t=destination)
+        vrf_suffix = f' vrf {vrf}' if vrf and not http_transfer else ''
+        cmd = 'copy {f} {t}'.format(f=source, t=destination) + vrf_suffix
         if len(cmd) > MAX_CLI_LENGTH:
             # path is too long for IOSXE CLI, truncate it by using destination without path
-            if '//' in destination:
+            if '://' in destination:
                 # ftp://10.1.0.213//auto/tftp-ssr/memleak.tcl => ftp://10.1.0.213/
-                idx = destination.rfind('//') + 1
-                dest = destination[:idx]
+                dest = urlsplit(destination)._replace(path='/').geturl()
             elif ':' in destination:
                 # bootflash:/path/to/file => bootflash:
                 idx = destination.find(':') + 1
                 dest = destination[:idx]
             else:
                 dest = destination
-            cmd = 'copy {f} {t}'.format(f=source, t=dest)
-
-        if vrf:
-            cmd += f' vrf {vrf}'
+            cmd = 'copy {f} {t}'.format(f=source, t=dest) + vrf_suffix
 
         # if still too long, log warning and continue
         if len(cmd) > MAX_CLI_LENGTH:
@@ -289,6 +325,9 @@ class FileUtils(FileUtilsDeviceBase):
                 ...     timeout_seconds=300, device=device)
 
         """
+
+        if ' ' in target and not (target.startswith('"') and target.endswith('"')):
+            target = f'"{target}"'
 
         cmd = None
         if force:
