@@ -445,3 +445,50 @@ def configure_plim_qos_in_map_ipv_tc_queue_strict_priority(device):
         raise SubCommandFailure(
             f"Failed to configure {cfg_cmd} on device {device.name}. Error:\n{e}"
         )
+
+
+def configure_plim_qos_on_interface(
+    device,
+    interface,
+    strict_priority_pause_enable=None,
+    ip_dscp_based=None,
+    ipv_tc_zero_strict_priority=None,
+):
+    """Configure or remove PLIM QoS settings on an interface.
+
+    Args:
+        device ('obj'): Device to configure.
+        interface ('str'): Interface name.
+        strict_priority_pause_enable ('bool', optional): Enable or remove
+            strict-priority pause handling. Defaults to None (unchanged).
+        ip_dscp_based ('bool', optional): Enable or remove the IP DSCP-based
+            ingress map. Defaults to None (unchanged).
+        ipv_tc_zero_strict_priority ('bool', optional): Enable or remove the
+            IPv6 traffic-class 0 strict-priority mapping. Defaults to None
+            (unchanged).
+
+    Raises:
+        ValueError: If no PLIM QoS setting is specified.
+        SubCommandFailure: If the configuration fails.
+    """
+    config = [f"interface {interface}"]
+    settings = (
+        (strict_priority_pause_enable,
+         "plim qos input queue strict-priority pause enable"),
+        (ip_dscp_based, "plim qos in map ip dscp-based"),
+        (ipv_tc_zero_strict_priority,
+         "plim qos in map ipv tc 0 queue strict-priority"),
+    )
+    for enabled, command in settings:
+        if enabled is not None:
+            config.append(f" {'no ' if not enabled else ''}{command}")
+
+    if len(config) == 1:
+        raise ValueError("At least one PLIM QoS setting must be specified")
+
+    try:
+        device.configure(config)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to configure PLIM QoS on interface {interface}. Error:\n{e}"
+        )

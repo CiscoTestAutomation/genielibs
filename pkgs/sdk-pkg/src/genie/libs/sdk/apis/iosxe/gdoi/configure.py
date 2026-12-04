@@ -14,6 +14,47 @@ from genie.metaparser.util.exceptions import SchemaEmptyParserError
 
 log = logging.getLogger(__name__)
 
+
+def configure_gdoi_registration_interface(
+    device, group_name, interface, ipv6_group=False, client_registration=False
+):
+    """Configure a key-server or group-member registration interface.
+
+    Args:
+        device (obj): Device on which to configure the registration interface.
+        group_name (str): GDOI group name.
+        interface (str): Registration interface name.
+        ipv6_group (bool, optional): Use an IPv6 GDOI group. Defaults to False.
+        client_registration (bool, optional): Configure the GM client
+            registration interface instead of the KS registration interface.
+            Defaults to False.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If configuration fails.
+    """
+    group_command = (f"crypto gdoi group ipv6 {group_name}" if ipv6_group
+                     else f"crypto gdoi group {group_name}")
+    registration_command = (
+        f"client registration interface {interface}" if client_registration
+        else f"registration interface {interface}"
+    )
+    commands = [group_command]
+    if not client_registration:
+        # Key-server registration interface is configured in local-server mode.
+        commands.append("server local")
+    commands.append(registration_command)
+    try:
+        device.configure(commands)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to configure GDOI registration interface {interface}. "
+            f"Error:\n{e}"
+        ) from e
+
+
 def configure_gdoi_group(device,
                          group_name,
                          ipv6_group=False,
@@ -64,7 +105,9 @@ def configure_gdoi_group(device,
             sa_ipsec_match_ipv6 ('str', optional): Set ipv6 match address
             sa_ipsec_replay ('bool', optional): Set to True if sa replay needs to configured. Default is False
             sa_ipsec_replay_time ('str', optional): Set replay time window size
-            sa_ipsec_tag ('bool', optional): Set tag. Default is False
+            sa_ipsec_tag ('bool', optional): Set tag when True, remove it when
+                False, or leave the tag configuration unchanged when None.
+                Default is False.
             server_local_addr ('str', optional): Set server local address
             server_local_redundancy ('bool', optional): Set redundancy in local server. Default is False
             server_local_redundancy_local_prior ('str', optional): set local priority value for redundancy
@@ -133,9 +176,9 @@ def configure_gdoi_group(device,
                     configs.append(f"replay time window-size {sa_ipsec_replay_time}")
             elif sa_ipsec_replay is False:
                 configs.append("no replay")
-            if sa_ipsec_tag:
+            if sa_ipsec_tag is True:
                 configs.append("tag cts sgt")
-            elif sa_ipsec_tag is False :
+            elif sa_ipsec_tag is False:
                 configs.append("no tag")
         if server_local_addr is not None :
             configs.append(f"address ipv4 {server_local_addr}")

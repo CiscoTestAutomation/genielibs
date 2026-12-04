@@ -4,6 +4,23 @@ from genie.libs.sdk.apis.iosxe.health.health import health_core
 from unicon.plugins.tests.mock.mock_device_iosxe import MockDeviceTcpWrapperIOSXE
 from unittest.mock import MagicMock, patch, Mock
 
+
+CORE_FILE = 'bootflash:/core/router_RP_0_process.core.gz'
+
+
+def _device(copy_result):
+    """Return the smallest device double needed by health_core()."""
+    device = MagicMock()
+    device.name = 'Router'
+    device.is_ha = False
+    device.testbed.testbed.servers = {'archive': object()}
+
+    parsed = MagicMock()
+    parsed.q.get_values.return_value = [CORE_FILE.rsplit('/', 1)[1]]
+    device.parse.return_value = parsed
+    device.api.copy_from_device.return_value = copy_result
+    return device
+
 class TestHealthCore(unittest.TestCase):
 
     @classmethod
@@ -241,3 +258,85 @@ class TestHealthCoreNewFiles(unittest.TestCase):
             mock_runtime.health_data[self.device.name]['core']['corefiles'],
             [{'filename': known_core_full_path}, {'filename': new_filename}]
         )
+
+
+class TestHealthCoreCopy(unittest.TestCase):
+
+    @patch('genie.libs.sdk.apis.iosxe.health.health.runtime')
+    def test_verified_copy_deletes_exact_core(self, mock_runtime):
+        """A verified copy permits deletion of the source core."""
+        mock_runtime.health_data = {}
+        mock_runtime.synchro.dict.return_value = {}
+        device = _device({'status': 'success', 'verified': True})
+
+        health_core(
+            device,
+            default_dir='bootflash:/core/',
+            remote_device='archive',
+            remote_path='/srv/cores',
+            remote_path_is_dir=True,
+            delete_core=True,
+        )
+
+        device.api.copy_from_device.assert_called_once_with(
+            protocol='scp',
+            server='archive',
+            remote_path='/srv/cores',
+            remote_path_is_dir=True,
+            local_path=CORE_FILE,
+            vrf=None,
+            return_result=True,
+            verify_transfer=True,
+        )
+        device.execute.assert_called_once_with(f'delete /force {CORE_FILE}')
+
+    @patch('genie.libs.sdk.apis.iosxe.health.health.runtime')
+    def test_preserves_explicit_filename_destination(self, mock_runtime):
+        """An explicit remote filename must not be treated as a directory."""
+        mock_runtime.health_data = {}
+        mock_runtime.synchro.dict.return_value = {}
+        device = _device({'status': 'success', 'verified': True})
+
+        health_core(
+            device,
+            default_dir='bootflash:/core/',
+            remote_device='archive',
+            remote_path='/srv/cores/chosen.core.gz',
+            remote_path_is_dir=False,
+            delete_core=True,
+        )
+
+        copy_kwargs = device.api.copy_from_device.call_args.kwargs
+        self.assertEqual(copy_kwargs['remote_path'],
+                         '/srv/cores/chosen.core.gz')
+        self.assertFalse(copy_kwargs['remote_path_is_dir'])
+        self.assertEqual(copy_kwargs['local_path'], CORE_FILE)
+        device.execute.assert_called_once_with(f'delete /force {CORE_FILE}')
+
+    @patch('genie.libs.sdk.apis.iosxe.health.health.runtime')
+    def test_failure_retains_core(self, mock_runtime):
+        self._assert_unverified_copy_retains_core(
+            mock_runtime, {'status': 'failure', 'verified': False})
+
+    @patch('genie.libs.sdk.apis.iosxe.health.health.runtime')
+    def test_indeterminate_copy_retains_core(self, mock_runtime):
+        self._assert_unverified_copy_retains_core(
+            mock_runtime, {'status': 'indeterminate', 'verified': False})
+
+    def _assert_unverified_copy_retains_core(self, mock_runtime, copy_result):
+        """Failure and ambiguity must both preserve the source core."""
+        mock_runtime.health_data = {}
+        mock_runtime.synchro.dict.return_value = {}
+        device = _device(copy_result)
+
+        health_core(
+            device,
+            default_dir='bootflash:/core/',
+            remote_device='archive',
+            remote_path='/srv/cores',
+            remote_path_is_dir=True,
+            delete_core=True,
+        )
+
+        device.api.copy_from_device.assert_called_once()
+        device.execute.assert_not_called()

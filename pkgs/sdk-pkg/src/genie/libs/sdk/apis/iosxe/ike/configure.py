@@ -10,6 +10,110 @@ from unicon.core.errors import SubCommandFailure
 log = logging.getLogger(__name__)
 
 
+def configure_isakmp_keyring(device, keyring_name, entries, vrf=None):
+    """Configure an ISAKMP keyring and its preshared-key entries.
+
+    Args:
+        device (obj): Device on which to configure the keyring.
+        keyring_name (str): Keyring name.
+        entries (list): Entries as dictionaries with ``address``, ``mask``,
+            and ``key`` string fields.
+        vrf (str, optional): VRF associated with the keyring. Defaults to None.
+
+    Returns:
+        None.
+
+    Raises:
+        ValueError: If entries are empty or an entry lacks a required field.
+        SubCommandFailure: If keyring configuration fails.
+    """
+    if not entries:
+        raise ValueError("At least one keyring entry is required")
+
+    command = f"crypto keyring {keyring_name}"
+    if vrf:
+        command += f" vrf {vrf}"
+    commands = [command]
+    for entry in entries:
+        if not all(entry.get(field) for field in ("address", "mask", "key")):
+            raise ValueError("Each keyring entry requires address, mask, and key")
+        commands.append(
+            f"pre-shared-key address {entry['address']} {entry['mask']} "
+            f"key {entry['key']}"
+        )
+    try:
+        device.configure(commands)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to configure ISAKMP keyring {keyring_name}. Error:\n{e}"
+        ) from e
+
+
+def unconfigure_isakmp_keyring(device, keyring_name, vrf=None):
+    """Remove an ISAKMP keyring.
+
+    Args:
+        device (obj): Device from which to remove the keyring.
+        keyring_name (str): Keyring name.
+        vrf (str, optional): VRF associated with the keyring. Defaults to None.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If keyring removal fails.
+    """
+    command = f"no crypto keyring {keyring_name}"
+    if vrf:
+        command += f" vrf {vrf}"
+    try:
+        device.configure(command)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to remove ISAKMP keyring {keyring_name}. Error:\n{e}"
+        ) from e
+
+
+def configure_crypto_isakmp_keepalive(device, interval):
+    """Configure the global ISAKMP keepalive interval.
+
+    Args:
+        device (obj): Device to configure.
+        interval (int): Keepalive interval in seconds.
+
+    Returns:
+        str: Device configuration output.
+
+    Raises:
+        SubCommandFailure: If the configuration command fails.
+    """
+    try:
+        return device.configure(f"crypto isakmp keepalive {interval}")
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to configure ISAKMP keepalive interval {interval}: {e}")
+
+
+def unconfigure_crypto_isakmp_keepalive(device, interval):
+    """Remove a configured global ISAKMP keepalive interval.
+
+    Args:
+        device (obj): Device to configure.
+        interval (int): Keepalive interval in seconds to remove.
+
+    Returns:
+        str: Device configuration output.
+
+    Raises:
+        SubCommandFailure: If the configuration command fails.
+    """
+    try:
+        return device.configure(f"no crypto isakmp keepalive {interval}")
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to remove ISAKMP keepalive interval {interval}: {e}")
+
+
 def configure_ikev2_keyring(device,
                             keyring_name,
                             peer_name,
@@ -1607,6 +1711,200 @@ def unconfigure_keyring(device, keyring_name):
         raise SubCommandFailure(f"Failed to unconfigure keyring {keyring_name}: {e}")
 
 
+def configure_isakmp_keyring_entries(device, keyring_name, entries):
+    """Add or remove address- and identity-based ISAKMP keyring entries.
+
+    Args:
+        device (`obj`): Device object.
+        keyring_name (`str`): ISAKMP keyring name.
+        entries (`list`): Entry dictionaries with ``kind`` (``address`` or
+            ``hostname``), ``identity``, and ``key``. Set ``remove=True`` to
+            remove an entry.
+
+    Raises:
+        ValueError: An entry is missing required fields or has an invalid kind.
+        SubCommandFailure: Failed to configure the keyring entries.
+    """
+    if not entries:
+        raise ValueError("entries must contain at least one keyring entry")
+
+    commands = [f"crypto keyring {keyring_name}"]
+    for entry in entries:
+        kind = entry.get("kind")
+        identity = entry.get("identity")
+        key = entry.get("key")
+        if kind not in ("address", "hostname"):
+            raise ValueError("keyring entry kind must be 'address' or 'hostname'")
+        if not identity or key is None:
+            raise ValueError("each keyring entry requires identity and key")
+        prefix = "no " if entry.get("remove", False) else ""
+        commands.append(
+            f"{prefix}pre-shared-key {kind} {identity} key {key}"
+        )
+    commands.append("exit")
+
+    try:
+        device.configure(commands)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to configure ISAKMP keyring {keyring_name}: {e}"
+        )
+
+
+def configure_crypto_isakmp_profile_settings(
+    device,
+    profile_name,
+    keyring=None,
+    match_identity=None,
+    remove_match_identity=None,
+    qos_group=None,
+    initiate_mode_aggressive=None,
+):
+    """Configure keyring, identity, QoS, or aggressive-mode profile settings.
+
+    Args:
+        device (`obj`): Device on which to configure the ISAKMP profile.
+        profile_name (`str`): Name of the ISAKMP profile.
+        keyring (`str`, optional): Keyring name to apply. Defaults to None.
+        match_identity (`dict`, optional): Identity match to add. Requires
+            ``kind`` and ``identity`` keys; address identities also require a
+            ``mask`` key. Defaults to None.
+        remove_match_identity (`dict`, optional): Identity match to remove,
+            using the same keys as ``match_identity``. Defaults to None.
+        qos_group (`int`, optional): QoS group value to apply. Defaults to
+            None.
+        initiate_mode_aggressive (`bool`, optional): Set to True to enable
+            aggressive initiation, False to remove it, or None to leave the
+            setting unchanged. Defaults to None.
+
+    Returns:
+        None.
+
+    Identity dictionaries use ``kind`` and ``identity``; address identities
+    also require ``mask``. ``initiate_mode_aggressive`` accepts True to enable,
+    False to remove, and None to leave the setting unchanged.
+
+    Raises:
+        ValueError: Invalid identity settings.
+        SubCommandFailure: Failed to configure the profile.
+    """
+    commands = [f"crypto isakmp profile {profile_name}"]
+    if keyring:
+        commands.append(f"keyring {keyring}")
+
+    def add_identity(identity, remove=False):
+        kind = identity.get("kind")
+        value = identity.get("identity")
+        if kind not in ("address", "host", "user-fqdn") or not value:
+            raise ValueError("identity requires kind and identity")
+        if kind == "address":
+            mask = identity.get("mask")
+            if not mask:
+                raise ValueError("address identity requires a mask")
+            suffix = f"{value} {mask}"
+        else:
+            suffix = value
+        prefix = "no " if remove else ""
+        commands.append(f"{prefix}match identity {kind} {suffix}")
+
+    if remove_match_identity:
+        add_identity(remove_match_identity, remove=True)
+    if match_identity:
+        add_identity(match_identity)
+    if qos_group is not None:
+        commands.append(f"qos-group {qos_group}")
+    if initiate_mode_aggressive is True:
+        commands.append("initiate mode aggressive")
+    elif initiate_mode_aggressive is False:
+        commands.append("no initiate mode aggressive")
+    commands.append("exit")
+
+    try:
+        device.configure(commands)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to configure ISAKMP profile {profile_name}: {e}"
+        )
+
+
+def configure_crypto_isakmp_peer_aggressive(
+    device, peer_address, password, endpoint_type, endpoint
+):
+    """Configure an ISAKMP peer for aggressive-mode initiation.
+
+    Args:
+        device (`obj`): Device object.
+        peer_address (`str`): Peer IPv4 address.
+        password (`str`): Aggressive-mode password.
+        endpoint_type (`str`): Client endpoint type, e.g. ``fqdn`` or
+            ``ipv4-address``.
+        endpoint (`str`): Client endpoint identity.
+
+    Returns:
+        None.
+
+    Raises:
+        ValueError: Invalid endpoint type or missing values.
+        SubCommandFailure: Failed to configure the peer.
+    """
+    if endpoint_type not in ("fqdn", "ipv4-address"):
+        raise ValueError("endpoint_type must be 'fqdn' or 'ipv4-address'")
+    if not peer_address or not password or not endpoint:
+        raise ValueError("peer_address, password, and endpoint are required")
+    commands = [
+        f"crypto isakmp peer address {peer_address}",
+        f"set aggressive-mode password 0 {password}",
+        f"set aggressive-mode client-endpoint {endpoint_type} {endpoint}",
+    ]
+    try:
+        device.configure(commands)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to configure aggressive-mode peer {peer_address}: {e}"
+        )
+
+
+def unconfigure_crypto_isakmp_peer(device, peer_address):
+    """Remove an ISAKMP peer definition.
+
+    Args:
+        device (`obj`): Device on which to remove the peer.
+        peer_address (`str`): IPv4 address of the ISAKMP peer.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: Failed to remove the peer configuration.
+    """
+    try:
+        device.configure([f"no crypto isakmp peer address {peer_address}"])
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to remove ISAKMP peer {peer_address}: {e}"
+        )
+
+
+def disable_crypto_isakmp(device):
+    """Disable ISAKMP globally.
+
+    Args:
+        device (`obj`): Device on which to disable ISAKMP.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: Failed to disable ISAKMP.
+    """
+    try:
+        device.configure(["no crypto isakmp enable"])
+    except SubCommandFailure as e:
+        raise SubCommandFailure(f"Failed to disable ISAKMP: {e}")
+
+
+
+
 def configure_crypto_isakmp_enable(device):
     """ Enables ISAKMP
         Args:
@@ -1621,3 +1919,83 @@ def configure_crypto_isakmp_enable(device):
         device.configure(cfg_cmd)
     except SubCommandFailure as e:
         raise SubCommandFailure(f"Failed to configure {cfg_cmd} on device {device.name}\nError:\n{e}")
+
+
+def configure_crypto_call_admission_ike(device, limit):
+    """Configure the IKEv1 in-negotiation SA admission limit.
+
+    Args:
+        device (obj): Device object.
+        limit (int): Maximum IKEv1 SAs allowed during negotiation.
+
+    Returns:
+        None.
+
+    Raises:
+        ValueError: If ``limit`` is not a positive integer.
+        SubCommandFailure: If configuration fails.
+    """
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
+        raise ValueError("limit must be a positive integer")
+    command = f"crypto call admission limit ike in-negotiation-sa {limit}"
+    try:
+        device.configure(command)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(f"Failed to configure IKEv1 call admission limit: {e}")
+
+
+def unconfigure_crypto_call_admission_ike(device):
+    """Remove the IKEv1 in-negotiation SA admission limit.
+
+    Args:
+        device (obj): Device object.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If unconfiguration fails.
+    """
+    command = "no crypto call admission limit ike in-negotiation-sa"
+    try:
+        device.configure(command)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(f"Failed to remove IKEv1 call admission limit: {e}")
+
+
+def configure_crypto_isakmp_performance(device):
+    """Enable the legacy ISAKMP performance tool.
+
+    Args:
+        device (obj): Device object.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If configuration fails.
+    """
+    command = "crypto isakmp performance"
+    try:
+        device.configure(command)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(f"Failed to enable ISAKMP performance tool: {e}")
+
+
+def unconfigure_crypto_isakmp_performance(device):
+    """Disable the legacy ISAKMP performance tool.
+
+    Args:
+        device (obj): Device object.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If unconfiguration fails.
+    """
+    command = "no crypto isakmp performance"
+    try:
+        device.configure(command)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(f"Failed to disable ISAKMP performance tool: {e}")

@@ -1209,7 +1209,7 @@ def unconfigure_vrf_route_leak_static(device, vrf_name, destination_ip, destinat
 
 
 def _build_route_replicate_command(source_vrf, route_protocol, route_map=None,
-                                   bgp_as=None, remove=False):
+                                   bgp_as=None, remove=False, ospf_process_id=None):
     """Build a route-replicate command for VRF or global address-family use."""
     route_protocol = str(route_protocol).lower()
     if route_protocol == 'bgp':
@@ -1217,6 +1217,11 @@ def _build_route_replicate_command(source_vrf, route_protocol, route_map=None,
             raise ValueError(
                 "bgp_as is required for BGP route-replicate")
         command = f'route-replicate from vrf {source_vrf} unicast bgp {bgp_as}'
+    elif route_protocol == 'ospf':
+        if ospf_process_id is None:
+            raise ValueError(
+                "ospf_process_id is required for OSPF route-replicate")
+        command = f'route-replicate from vrf {source_vrf} unicast ospf {ospf_process_id}'
     elif route_protocol == 'connected':
         command = f'route-replicate from vrf {source_vrf} unicast connected'
     else:
@@ -1233,7 +1238,7 @@ def _build_route_replicate_command(source_vrf, route_protocol, route_map=None,
 def configure_vrf_route_replicate_from_vrf(device, vrf_name,
                                            address_family, source_vrf,
                                            route_protocol, route_map=None,
-                                           bgp_as=None):
+                                           bgp_as=None, ospf_process_id=None):
     """Configure route replication from a source VRF under a VRF AF.
 
     Args:
@@ -1241,10 +1246,12 @@ def configure_vrf_route_replicate_from_vrf(device, vrf_name,
         vrf_name ('str'): Target VRF receiving replicated routes.
         address_family ('str'): Address family, for example ``ipv4``.
         source_vrf ('str'): VRF from which routes are replicated.
-        route_protocol ('str'): Source protocol, ``bgp`` or ``connected``.
+        route_protocol ('str'): Source protocol, ``bgp``, ``ospf`` or ``connected``.
         route_map ('str', optional): Route-map applied to replicated routes.
             Defaults to ``None``.
         bgp_as ('int', optional): BGP AS; required when protocol is ``bgp``.
+            Defaults to ``None``.
+        ospf_process_id ('str', optional): OSPF process ID; required when protocol is ``ospf``.
             Defaults to ``None``.
 
     Returns:
@@ -1258,7 +1265,8 @@ def configure_vrf_route_replicate_from_vrf(device, vrf_name,
         source_vrf=source_vrf,
         route_protocol=route_protocol,
         route_map=route_map,
-        bgp_as=bgp_as)
+        bgp_as=bgp_as,
+        ospf_process_id=ospf_process_id)
     config = [
         f'vrf definition {vrf_name}',
         f'address-family {address_family}',
@@ -1277,7 +1285,7 @@ def configure_vrf_route_replicate_from_vrf(device, vrf_name,
 def unconfigure_vrf_route_replicate_from_vrf(device, vrf_name,
                                              address_family, source_vrf,
                                              route_protocol, route_map=None,
-                                             bgp_as=None):
+                                             bgp_as=None, ospf_process_id=None):
     """Remove route replication from a source VRF under a VRF AF.
 
     Args:
@@ -1285,10 +1293,12 @@ def unconfigure_vrf_route_replicate_from_vrf(device, vrf_name,
         vrf_name ('str'): Target VRF whose replicated routes are removed.
         address_family ('str'): Address family, for example ``ipv4``.
         source_vrf ('str'): VRF from which routes were replicated.
-        route_protocol ('str'): Source protocol, ``bgp`` or ``connected``.
+        route_protocol ('str'): Source protocol, ``bgp``, ``ospf`` or ``connected``.
         route_map ('str', optional): Route-map applied to replicated routes.
             Defaults to ``None``.
         bgp_as ('int', optional): BGP AS; required when protocol is ``bgp``.
+            Defaults to ``None``.
+        ospf_process_id ('str', optional): OSPF process ID; required when protocol is ``ospf``.
             Defaults to ``None``.
 
     Returns:
@@ -1303,6 +1313,7 @@ def unconfigure_vrf_route_replicate_from_vrf(device, vrf_name,
         route_protocol=route_protocol,
         route_map=route_map,
         bgp_as=bgp_as,
+        ospf_process_id=ospf_process_id,
         remove=True)
     config = [
         f'vrf definition {vrf_name}',
@@ -1321,17 +1332,20 @@ def unconfigure_vrf_route_replicate_from_vrf(device, vrf_name,
 
 def configure_global_route_replicate_from_vrf(device, address_family,
                                               source_vrf, route_protocol,
-                                              route_map=None, bgp_as=None):
+                                              route_map=None, bgp_as=None,
+                                              ospf_process_id=None):
     """Configure route replication from a source VRF under global AF.
 
     Args:
         device ('obj'): Device to configure.
         address_family ('str'): Global address family, for example ``ipv4``.
         source_vrf ('str'): VRF from which routes are replicated.
-        route_protocol ('str'): Source protocol, ``bgp`` or ``connected``.
+        route_protocol ('str'): Source protocol, ``bgp``, ``ospf`` or ``connected``.
         route_map ('str', optional): Route-map applied to replicated routes.
             Defaults to ``None``.
         bgp_as ('int', optional): BGP AS; required when protocol is ``bgp``.
+            Defaults to ``None``.
+        ospf_process_id ('str', optional): OSPF process ID; required when protocol is ``ospf``.
             Defaults to ``None``.
 
     Returns:
@@ -1345,7 +1359,8 @@ def configure_global_route_replicate_from_vrf(device, address_family,
         source_vrf=source_vrf,
         route_protocol=route_protocol,
         route_map=route_map,
-        bgp_as=bgp_as)
+        bgp_as=bgp_as,
+        ospf_process_id=ospf_process_id)
     config = [
         f'global-address-family {address_family}',
         command
@@ -1361,17 +1376,20 @@ def configure_global_route_replicate_from_vrf(device, address_family,
 
 def unconfigure_global_route_replicate_from_vrf(device, address_family,
                                                 source_vrf, route_protocol,
-                                                route_map=None, bgp_as=None):
+                                                route_map=None, bgp_as=None,
+                                                ospf_process_id=None):
     """Remove route replication from a source VRF under global AF.
 
     Args:
         device ('obj'): Device to configure.
         address_family ('str'): Global address family, for example ``ipv4``.
         source_vrf ('str'): VRF from which routes were replicated.
-        route_protocol ('str'): Source protocol, ``bgp`` or ``connected``.
+        route_protocol ('str'): Source protocol, ``bgp``, ``ospf`` or ``connected``.
         route_map ('str', optional): Route-map applied to replicated routes.
             Defaults to ``None``.
         bgp_as ('int', optional): BGP AS; required when protocol is ``bgp``.
+            Defaults to ``None``.
+        ospf_process_id ('str', optional): OSPF process ID; required when protocol is ``ospf``.
             Defaults to ``None``.
 
     Returns:
@@ -1386,7 +1404,8 @@ def unconfigure_global_route_replicate_from_vrf(device, address_family,
         route_protocol=route_protocol,
         route_map=route_map,
         bgp_as=bgp_as,
-        remove=True)
+        remove=True,
+        ospf_process_id=ospf_process_id)
     config = [
         f'global-address-family {address_family}',
         command

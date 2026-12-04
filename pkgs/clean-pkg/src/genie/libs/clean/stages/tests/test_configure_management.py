@@ -218,6 +218,93 @@ class TestConfigureManagement(unittest.TestCase):
         self.assertEqual(Passed, steps.details[0].result)
         self.device.parse.assert_has_calls([call('show interface Gi1/0')])
 
+    def test_switched_management_uses_svi_for_checks(self):
+        for management in (
+            {'interface': 'GigabitEthernet1/11'},
+            {'interface': 'Vlan11', 'physical_interface': 'GigabitEthernet1/11'},
+        ):
+            with self.subTest(management=management):
+                self.device.management = {
+                    **management,
+                    'switchport': 'access',
+                    'vlan': 11,
+                    'address': {'ipv4': '192.0.2.10/24'},
+                    'gateway': {'ipv4': '192.0.2.1'},
+                }
+                self.device.parse = Mock(return_value={'Vlan11': {'oper_status': 'up'}})
+                self.device.ping = Mock()
+                self.cls.check_management_interface_status(device=self.device, steps=Steps())
+                self.cls.ping_gateway(device=self.device, steps=Steps())
+                self.device.parse.assert_called_once_with('show interface Vlan11')
+                self.device.ping.assert_called_once_with(
+                    addr='192.0.2.1', vrf=None, source='Vlan11', timeout=120, count=5,
+                )
+
+    def test_management_settings_use_testbed_defaults_and_stage_overrides(self):
+        self.device.management = {
+            'interface': 'Vlan11',
+            'physical_interface': 'GigabitEthernet1/11',
+            'switchport': 'access',
+            'vlan': 11,
+            'media_type': 'rj45',
+            'address': {'ipv4': '192.0.2.10/24'},
+        }
+        self.device.execute = Mock(return_value='')
+        self.device.api.configure_management_master_key = Mock()
+        self.device.api.configure_interface_switchport_access_vlan = Mock()
+        self.device.api.configure_dual_port_interface_media_type = Mock()
+        self.device.api.unshut_interface = Mock()
+
+        self.cls.configure_management(
+            steps=Steps(), device=self.device, set_hostname=False,
+            config_stable_time=0, media_type='sfp',
+        )
+
+        self.device.configure.assert_any_call([
+            'interface Vlan11', 'ip address 192.0.2.10 255.255.255.0', 'no shutdown',
+        ])
+        self.device.api.configure_interface_switchport_access_vlan.assert_called_once_with(
+            interface='GigabitEthernet1/11', vlan=11, mode='access',
+        )
+        self.device.api.configure_dual_port_interface_media_type.assert_called_once_with(
+            interface='GigabitEthernet1/11', media_type='sfp',
+        )
+
+    def test_stage_options_are_passed_to_device_api(self):
+        device = Mock(spec=['api', 'management'])
+        device.management = {'interface': 'Vlan11'}
+        device.api.configure_management = Mock()
+
+        self.cls.configure_management(
+            steps=Steps(), device=device, config_stable_time=0,
+            physical_interface='GigabitEthernet1/11', switchport='access',
+            vlan=11, media_type='sfp',
+        )
+
+        device.api.configure_management.assert_called_once_with(
+            set_hostname=True, physical_interface='GigabitEthernet1/11',
+            switchport='access', vlan=11, media_type='sfp',
+        )
+
+    def test_management_checks_use_configured_interface_on_iosxr(self):
+        device = create_test_device(name='router', os='iosxr')
+        interface = 'MgmtEth0/RP0/CPU0/0'
+        device.management = {
+            'interface': interface,
+            'address': {'ipv4': '192.0.2.10/24'},
+            'gateway': {'ipv4': '192.0.2.1'},
+        }
+        device.parse = Mock(return_value={interface: {'oper_status': 'up'}})
+        device.ping = Mock()
+
+        self.cls.check_management_interface_status(device=device, steps=Steps())
+        self.cls.ping_gateway(device=device, steps=Steps())
+
+        device.parse.assert_called_once_with(f'show interface {interface}')
+        device.ping.assert_called_once_with(
+            addr='192.0.2.1', vrf=None, source=interface, timeout=120, count=5,
+        )
+
     def test_configure_management_ping_gateway_ipv6(self):
         self.device.management = {
             'interface': 'Gi1/0',

@@ -7,7 +7,11 @@ import logging
 
 # Unicon
 from unicon.eal.dialogs import Statement, Dialog, statement_decorator
+from unicon.core.errors import UniconAuthenticationError
 from unicon.plugins.generic.statements import buffer_settled
+from unicon.plugins.generic.patterns import GenericPatterns
+from unicon.plugins.utils import (
+    common_cred_username_handler, common_cred_password_handler)
 from genie.libs.clean.recovery.dialogs import RommonDialog as TelnetDialog
 
 # Genie
@@ -65,6 +69,68 @@ class BreakBootDialog(TelnetDialog):
                 r'^(Router|Switch|ios|switch|.+[^#])(\\(standby\\))?(\\(-stby)\\)?(\\(boot\\))?#$',
                 action=print_message,
                 args={'message': 'Device has reached privileged exec prompt'}))
+
+    def add_terminal_server_authentication(self, wake_console=True):
+        """Prepend bounded authentication for the configured console server.
+
+        Password retries share the dialog's original timeout.
+
+        Args:
+            wake_console (bool): Send Enter after authentication to request
+                a device prompt. Defaults to True.
+        """
+        patterns = GenericPatterns()
+
+        def login(spawn, context, session):
+            if session.get('terminal_server_authenticated'):
+                print_message(
+                    spawn,
+                    'Device reached login prompt before rommon prompt',
+                    raise_exception=True)
+            if session.get('terminal_server_login_sent'):
+                raise UniconAuthenticationError(
+                    'Terminal server repeated its login prompt')
+            common_cred_username_handler(
+                spawn, context, credential='terminal_server')
+            session['terminal_server_login_sent'] = True
+
+        def password(spawn, context, session):
+            if session.get('terminal_server_authenticated'):
+                print_message(
+                    spawn,
+                    'Device reached login prompt before rommon prompt',
+                    raise_exception=True)
+            common_cred_password_handler(
+                spawn, context, credential='terminal_server',
+                session=session, reuse_current_credential=True)
+
+        def authenticated(spawn, session):
+            session['terminal_server_authenticated'] = True
+            if wake_console:
+                spawn.sendline()
+
+        def authentication_failed():
+            raise UniconAuthenticationError(
+                'Terminal server authentication failed')
+
+        # Authenticate only the configured transport credential. A DUT
+        # login after the terminal-server acknowledgement remains fatal.
+        for pattern, action in [
+            # The direct-console handler sends Enter on this banner. That
+            # would submit an empty username to an authenticated terminal
+            # server before its login dialog has been processed.
+            (r'Escape character is .*\n', None),
+            (patterns.bad_passwords, authentication_failed),
+            (patterns.login_incorrect, authentication_failed),
+            (patterns.username[:-1] + r'\s*$', login),
+            (patterns.password[:-1] + r'\s*$', password),
+            (r'Password OK(?: - Terminal server access granted\.)?'
+             r'[ \t\r]*(?:\n|$)',
+             authenticated),
+        ]:
+            self.add_statement(Statement(
+                pattern=pattern, action=action,
+                loop_continue=True, continue_timer=False), pos=0)
 
 
 class RommonDialog(TelnetDialog):

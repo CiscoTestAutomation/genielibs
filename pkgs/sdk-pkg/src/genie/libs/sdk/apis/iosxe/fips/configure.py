@@ -210,7 +210,8 @@ def configure_dynamic_cmap(
                             sa_life_kbytes=None, 
                             sa_life_sec=None, 
                             ipacl=None, 
-                            pfs=None
+                            pfs=None,
+                            reverse_route=False
                         ):  
     """
     Configure dynamic crypto map with Perfect Forward Secrecy support.
@@ -227,6 +228,7 @@ def configure_dynamic_cmap(
         sa_life_sec (int, optional): Security association duration in seconds.
         ipacl (str, optional): IP access-list number, extended ACL, or ACL name.
         pfs (str, optional): Perfect Forward Secrecy group (e.g., 'group2', 'group5', 'group14').
+        reverse_route (bool, optional): Enable reverse-route on the dynamic map. Defaults to False.
     Returns:
         None
     Raises:
@@ -250,6 +252,8 @@ def configure_dynamic_cmap(
         cmd.append("set security-association lifetime kilobytes disable")
     if sa_life_sec is not None:
         cmd.append(f"set security-association lifetime seconds {sa_life_sec}")
+    if reverse_route:
+        cmd.append("reverse-route")
     cmd.append(f"crypto map {ctag} {sentry} ipsec-isakmp dynamic {dtag}")
     try:
         device.configure(cmd)

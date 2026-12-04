@@ -17,6 +17,7 @@ from ..ha import HA as HA_main
 
 # genie
 from genie.libs.sdk.libs.utils.common import set_filetransfer_attributes
+from genie.libs.sdk.libs.utils.utils import _validate_system_ready_timing
 from genie.utils.timeout import Timeout
 from genie.metaparser.util.exceptions import SchemaEmptyParserError
 from genie.libs.sdk import apis
@@ -362,13 +363,25 @@ class HA(HA_main):
             1. execute install all <> non-disruptive
             2. execute install all <>
 
+        Trigger parameters:
+            system_ready_timeout (int or str): Positive readiness polling time
+                in seconds, as an integer or integer string. Default 180.
+            system_ready_interval (int or str): Positive readiness polling
+                interval in seconds, as an integer or integer string. Default 30.
+            These settings do not change install or reconnect timeouts.
+
         Raises:
+            ValueError: Readiness timeout or interval is not a positive integer
+                or integer string. Raised before device I/O.
             Unicon errors
             Exception
 
         Example:
             >>> _perform_issu(steps=steps, upgrade_image='someimage')
         """
+        system_ready_timeout, system_ready_interval = _validate_system_ready_timing(
+            self.parameters.get('system_ready_timeout', 180),
+            self.parameters.get('system_ready_interval', 30))
         # Init
         lookup = Lookup.from_device(self.device)
         filetransfer = FileUtils.from_device(self.device)
@@ -460,6 +473,7 @@ class HA(HA_main):
         if disrupt_flag:
             with steps.start("Performing ISSU on the device {}".format(self.device.hostname)):
                 image_name = basename(upgrade_image)
+                issu_start_clock = self.device.parse('show clock')
                 if min_disrupt:
                     out = self.device.execute(
                         'install all nxos bootflash:{} min-disruptive'.format(image_name), timeout=issu_timeout,
@@ -485,6 +499,7 @@ class HA(HA_main):
             time.sleep(5)
             with steps.start("Performing non disruptive ISSU on the device {}".format(self.device.hostname)):
                 image_name = basename(upgrade_image)
+                issu_start_clock = self.device.parse('show clock')
                 out = self.device.execute(
                     'install all nxos bootflash:{} non-disruptive'.format(image_name), timeout=issu_timeout, reply=dialog)
 
@@ -510,22 +525,15 @@ class HA(HA_main):
                 raise Exception(
                     "Image version mismatch after ISSU on device {}".format(self.device.hostname))
 
-        with steps.start("Verify module status and config load status on device {} after ISSU".format(self.device.hostname)):
+        with steps.start("Verify module status and config load status on device {} after ISSU".format(
+                self.device.hostname)) as step:
             self.device.api.verify_module_status()
-            config_timeout = Timeout(max_time=180, interval=30)
-            while config_timeout.iterate():
-                try:
-                    parsed = self.device.parse(
-                        "show logging logfile | include 'System ready'")
-                except SchemaEmptyParserError as e:
-                    log.info(
-                        "command did not return any output\n{}".format(str(e)))
-                    config_timeout.sleep()
-                    continue
-                if parsed is not None:
-                    log.info("{}".format(parsed.q.get_values('logs', -1)))
-                    break
-                config_timeout.sleep()
+            if not self.device.api.verify_system_ready(
+                    start_clock=issu_start_clock,
+                    max_time=system_ready_timeout,
+                    check_interval=system_ready_interval):
+                step.failed("No new System ready log after ISSU started; "
+                            "post-ISSU configuration snapshot aborted")
         if not disrupt_flag:
             with steps.start("Check CP downtime after on {} after ISSU".format(self.device.hostname)) as step:
                 if user_boot_mode.lower() == 'lxc':

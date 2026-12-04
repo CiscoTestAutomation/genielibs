@@ -1,35 +1,16 @@
-import os
-import unittest
-from pyats.topology import loader
-from genie.libs.sdk.apis.iosxe.platform.execute import execute_config_confirm
+from unittest import TestCase
+from unittest.mock import Mock
+
+from genie.libs.sdk.apis.iosxe.platform.execute import (
+    execute_config_confirm,
+)
 
 
-class TestExecuteConfigConfirm(unittest.TestCase):
-
-    @classmethod
-    def setUpClass(self):
-        testbed = f"""
-        devices:
-          stack3-nyquist-1:
-            connections:
-              defaults:
-                class: unicon.Unicon
-              a:
-                command: mock_device_cli --os iosxe --mock_data_dir {os.path.dirname(__file__)}/mock_data --state connect
-                protocol: unknown
-            os: iosxe
-            platform: cat9k
-            type: router
-        """
-        self.testbed = loader.load(testbed)
-        self.device = self.testbed.devices['stack3-nyquist-1']
-        self.device.connect(
-            learn_hostname=True,
-            init_config_commands=[],
-            init_exec_commands=[]
-        )
+class TestExecuteConfigConfirm(TestCase):
 
     def test_execute_config_confirm(self):
-        result = execute_config_confirm(self.device)
-        expected_output = None
-        self.assertEqual(result, expected_output)
+        device = Mock()
+        result = execute_config_confirm(device)
+
+        self.assertIsNone(result)
+        device.execute.assert_called_once_with('config confirm')

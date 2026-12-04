@@ -47,6 +47,56 @@ def configure_arp_timeout(device, interface, timeout):
             )
         ) from e
 
+
+def configure_static_arp_vrf(device, vrf, ip_address, mac_address):
+    """Configure a static ARP entry in a VRF.
+
+    Args:
+        device (obj): Device on which to configure the ARP entry.
+        vrf (str): VRF containing the ARP entry.
+        ip_address (str): IPv4 address to map.
+        mac_address (str): Layer 2 address mapped to the IPv4 address.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If the static ARP configuration fails.
+    """
+    command = f"arp vrf {vrf} {ip_address} {mac_address} arpa"
+    try:
+        device.configure(command)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to configure static ARP for {ip_address} in VRF {vrf}. "
+            f"Error:\n{e}"
+        ) from e
+
+
+def unconfigure_static_arp_vrf(device, vrf, ip_address, mac_address):
+    """Remove a static ARP entry from a VRF.
+
+    Args:
+        device (obj): Device from which to remove the ARP entry.
+        vrf (str): VRF containing the ARP entry.
+        ip_address (str): IPv4 address to unmap.
+        mac_address (str): Layer 2 address mapped to the IPv4 address.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If static ARP removal fails.
+    """
+    command = f"no arp vrf {vrf} {ip_address} {mac_address} arpa"
+    try:
+        device.configure(command)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to remove static ARP for {ip_address} from VRF {vrf}. "
+            f"Error:\n{e}"
+        ) from e
+
 def clear_arp_cache(device, ip_address=None, counter=None, interface=None, vrf=None):
     """ Clears device cache
 

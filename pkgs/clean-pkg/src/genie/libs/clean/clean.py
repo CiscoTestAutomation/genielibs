@@ -16,6 +16,7 @@ from pyats.clean.bases import BaseCleaner
 from pyats.clean.exceptions import CleanRetryRequest
 from pyats.aetest.parameters import ParameterDict
 from pyats.aetest.sections import TestSection
+from pyats.aetest.signals import ResultSignal
 
 # Genie
 from genie.harness.utils import load_class
@@ -27,13 +28,34 @@ from genie.libs.clean.utils import (
 from genie.metaparser.util.schemaengine import Schema, Optional
 from genie.libs.clean.recovery import recovery_processor, block_section
 from genie.libs.clean.recovery.recovery import RecoveryOutcome
+from genie.libs.clean.health import HEALTH_CHECKS_SCHEMA
 
 # Logger
 log = logging.getLogger(__name__)
 
-NOT_A_STAGE = ['device_recovery', 'images', 'order', 'mgt_itf', 'template', 'resources']
+NOT_A_STAGE = ['device_recovery', 'health_checks', 'images', 'order', 'mgt_itf', 'template', 'resources']
 
 GLOBAL_STAGE_REUSE_LIMIT = 3
+
+
+def _recovery_before_health(section, processor, steps):
+    """Run recovery before Health on normal and exceptional stage exits.
+
+    AEtest closes context processors before post-processors when a stage
+    raises. A recovery context placed before the Health contexts preserves
+    the same recovery-before-Health order on either exit path.
+    """
+    try:
+        yield
+    except ResultSignal as signal:
+        section.result = signal.result
+        raise
+    except Exception as error:
+        section.result = Errored.clone(str(error))
+        raise
+    finally:
+        section.parent.device_recovery_processor(
+            section=section, processor=processor, steps=steps)
 
 REUSE_LIMIT_MSG = """\n
 *** Terminating Genie Clean ***
@@ -169,6 +191,7 @@ class CleanTestcase(Testcase):
         self.coordination_context = coordination_context
         self.stages = {}
         self.device_recovery_processor = None
+        self.clean_health = None
         self.image_handler = get_image_handler(device)
         self.history = OrderedDict()
         super().__init__(*args, **kwargs)
@@ -187,6 +210,16 @@ class CleanTestcase(Testcase):
                 The next configured clean stage with resolved parameters.
         '''
         self.discover()
+        if self.clean_health:
+            self.clean_health.start()
+        try:
+            yield from self._iterate_stages()
+        finally:
+            if self.clean_health:
+                self.clean_health.finish()
+
+    def _iterate_stages(self):
+        """Execute discovered stages with recovery and Health processors."""
         used_uids = {}
 
         order = self.device.clean['order']
@@ -230,6 +263,8 @@ class CleanTestcase(Testcase):
 
                 cls.parameters = ParameterDict()
                 cls.parameters['device'] = self.device
+                if self.clean_health:
+                    cls.parameters['testbed'] = self.device.testbed
 
                 args = self.stages[stage]['args']
                 for parameter, value in args.items():
@@ -243,24 +278,50 @@ class CleanTestcase(Testcase):
                     cls.parameters['coordination_context'] = \
                         self.coordination_context
 
-                if self.device_recovery_processor:
-                    processors.affix(
-                        cls,
-                        pre=[block_section],
-                        post=[self.device_recovery_processor])
+                had_processors = '__processors__' in cls.__dict__
+                original_processors = getattr(cls, '__processors__', None)
+                if self.device_recovery_processor or self.clean_health:
+                    health_processors = (self.clean_health.processors()
+                                         if self.clean_health else [])
+                    recovery_post = ([self.device_recovery_processor]
+                                     if self.device_recovery_processor else [])
+                    if self.device_recovery_processor and self.clean_health:
+                        context = processors.context(
+                            _recovery_before_health, name='Clean device recovery')
+                        health_processors.insert(0, partial(context, report=True))
+                        recovery_post = []
+                    if original_processors is not None:
+                        # Work on a copy of local or inherited processors so
+                        # reused stages and their base classes stay unchanged.
+                        cls.__processors__ = original_processors.copy()
+                    processors.add(cls, context=health_processors, post=recovery_post)
+                    if self.device_recovery_processor:
+                        cls.__processors__.prepend(pre=[block_section])
 
-                cls = cls()
-                cls.__name__ = cls.__uid__
-                cls.history = self.history
-                cls.history[cls.uid] = cls
+                stage_class = cls
+                try:
+                    cls = cls()
+                    cls.__name__ = cls.__uid__
+                    cls.history = self.history
+                    cls.history[cls.uid] = cls
 
-                new_section = StageSection(cls, parent=self)
+                    new_section = StageSection(cls, parent=self)
 
-                # For some unknown reason, this is required for internal arguments
-                # like 'steps' and 'section' to be propagated. Do not remove.
-                cls.parameters.internal = new_section.parameters.internal
+                    # For some unknown reason, this is required for internal arguments
+                    # like 'steps' and 'section' to be propagated. Do not remove.
+                    cls.parameters.internal = new_section.parameters.internal
 
-                yield new_section
+                    yield new_section
+                finally:
+                    if self.device_recovery_processor or self.clean_health:
+                        if had_processors:
+                            stage_class.__processors__ = original_processors
+                        elif '__processors__' in stage_class.__dict__:
+                            del stage_class.__processors__
+
+                # The stage, recovery, and Health processors have completed.
+                if new_section.result != Skipped and self.clean_health:
+                    self.clean_health.stage_finished()
 
                 # Recovery processors record flow decisions on the testcase so
                 # the stage result remains owned by the stage itself.
@@ -370,6 +431,10 @@ class CleanTestcase(Testcase):
             # To enable recovery processor report
             self.device_recovery_processor.__report__ = True
 
+        if 'health_checks' in self.device.clean:
+            clean_schema['health_checks'] = HEALTH_CHECKS_SCHEMA
+            clean_to_validate['health_checks'] = self.device.clean['health_checks']
+
         clean_json = load_clean_json()
         # Verify schema and load each stage
         for stage in self.device.clean:
@@ -410,6 +475,14 @@ class CleanTestcase(Testcase):
             Schema(clean_schema).validate(clean_to_validate)
         except Exception as e:
             raise pretty_schema_exception(e)
+
+        health_config = self.device.clean.get('health_checks', False)
+        if health_config is True:
+            raise ValueError('health_checks must explicitly define checks or health_file')
+        if health_config is not False:
+            from genie.libs.health.clean import CleanHealthIntegration
+            self.clean_health = CleanHealthIntegration(self.device, health_config,
+                                                       reporter=self.reporter)
 
 
 class DeviceClean(BaseCleaner):

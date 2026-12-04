@@ -5,13 +5,87 @@ from unittest.mock import Mock, patch
 
 from pyats.aetest.script import TestScript
 from genie.libs.health.health import Health, SECTION_CLASS_MAPPING
+from genie.libs.health.processors import build_health_processors
 from genie.libs.health import health_yamls
 
 from pyats.easypy import runtime
+from pyats.results import Errored
+from types import SimpleNamespace
 from pyats.aetest.tests.scripts import testScript
 
 
 class TestHealth(unittest.TestCase):
+
+    def test_build_health_processors_uses_existing_dispatcher_and_reports(self):
+        settings = {'checks': {'cpu': True}}
+        sections = [{'cpu': [{'api': {'function': 'health_cpu'}}]},
+                    {'custom': [{'execute': {'command': 'show version'}}]}]
+        for options in ({}, {'affect_result': True}, {'affect_result': False}):
+            with self.subTest(options=options):
+                processors = build_health_processors(
+                    {'pkg': 'genie.libs.health', 'class': 'health.Health'},
+                    sections, settings, reconnect={'max_time': 30}, **options)
+                self.assertEqual(len(processors), 2)
+                for processor, name, section in zip(processors, ('cpu', 'custom'), sections):
+                    self.assertTrue(processor.keywords['report'])
+                    parameters = processor.keywords['parameters']
+                    self.assertEqual(parameters['name'], name)
+                    self.assertEqual(parameters['data'], section[name])
+                    self.assertIs(parameters['health_settings'], settings)
+                    self.assertEqual(parameters['reconnect'], {'max_time': 30})
+                    affect_result = options.get('affect_result', True)
+                    self.assertEqual(processor.keywords['result_rollup'], affect_result)
+                    self.assertEqual(parameters['affect_result'], affect_result)
+
+    def test_build_health_processors_rejects_missing_source(self):
+        with self.assertRaises(ValueError):
+            build_health_processors({}, [], {})
+
+    def test_hidden_sections_are_removed_through_both_reporter_integrations(self):
+        from pyats.aetest.reporter.aereport import AEReporter, SectionReporter
+        from pyats.kleenex.reporter.reporter import KleenexDeviceReporter
+
+        for integration in ('testscript', 'clean'):
+            for phase in ('PreContextProcessor', 'PostContextProcessor'):
+                with self.subTest(integration=integration, phase=phase):
+                    client = Mock(spec=['remove_section'])
+                    if integration == 'testscript':
+                        root = AEReporter(client, '/tmp', 'Task-1')
+                    else:
+                        root = KleenexDeviceReporter(
+                            SimpleNamespace(), parent=SimpleNamespace(client=client))
+                    reporter = SectionReporter(SimpleNamespace(), parent=root)
+                    path = ['Clean', 'Connect', phase]
+                    processor = SimpleNamespace(
+                        reporter=reporter, uid=SimpleNamespace(list=path))
+
+                    self.assertTrue(Health()._remove_section(processor))
+                    client.remove_section.assert_called_once_with(id_list=path)
+
+    def test_hiding_is_optional_without_a_report_client(self):
+        processor = SimpleNamespace(reporter=SimpleNamespace(),
+                                    uid=SimpleNamespace(list=['cpu']))
+        self.assertFalse(Health()._remove_section(processor))
+
+    def test_phase_execution_errors_follow_the_processor_result_policy(self):
+        health = Health()
+        error = RuntimeError('check execution failed')
+        for affect_result in (True, False):
+            processor = SimpleNamespace(result_rollup=affect_result)
+            with self.subTest(affect_result=affect_result), \
+                    patch.object(health, '_pre_post_processors', side_effect=error):
+                arguments = {'testbed': object(), 'processor': processor,
+                             'section': object(), 'data': [], 'name': 'cpu',
+                             'reconnect': None, 'processor_targets': ['post'],
+                             'processor_type': 'post'}
+                if affect_result:
+                    with self.assertRaises(RuntimeError) as raised:
+                        health._run_health_processors(**arguments)
+                    self.assertIs(raised.exception, error)
+                else:
+                    with self.assertLogs('genie.libs.health.health', level='ERROR'):
+                        self.assertEqual(health._run_health_processors(**arguments),
+                                         (True, Errored))
 
     def test__select_health(self):
         self.maxDiff = None

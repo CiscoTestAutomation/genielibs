@@ -1112,3 +1112,50 @@ def configure_spanning_tree_pathcost_method(device, method):
             "Could not configure spanning-tree pathcost method on "
             f"{device}. Error:\n{e}"
         )
+        
+def configure_spanningtree_mst_cost_on_interface(device, interface, mst_instance, path_cost):
+    """ 
+    Configures spanning-tree cost
+    Args:
+        device ('obj') : Device object
+        interface ('str') : interface name
+        mst_instance ('str'): mst instance
+        path_cost('str') :  In between 1-200000000
+    Returns:
+        None
+    Raises:
+        SubCommandFailure: Failed to configure spanning-tree mst cost on interface
+    """
+    cmd = [f"interface {interface}", f"spanning-tree mst {mst_instance} cost {path_cost}"]
+    try:
+        device.configure(cmd) 
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            "Could not configure spanning-tree cost on {device}. Error:\n{error}".format(device=device, error=e)
+        )
+        
+def unconfigure_spanning_tree_mst_priority_configuration(device, mst_instance, priority_val):
+    """
+    Unconfigure spanning-tree mst priority configuration
+    Args:
+        device ('obj') : Device object
+        mst_instance ('str'): mst instance
+        priority_val('int'): priority value
+    Returns:
+        None
+    Raise:
+        SubCommandFailure: Failed to unconfigure the spanning-tree mst configuration
+    """
+    log.info(
+        "unconfiguring the spanning tree mst priority configuration on {device}".format(device=device)
+    )
+    config = [
+                f'no spanning-tree mst {mst_instance} priority {priority_val}',
+            ]
+    try:
+        device.configure(config)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            "Could not unconfigure the spanning tree mst priority configuration on {device} "
+            .format(device=device, e=e)
+        )

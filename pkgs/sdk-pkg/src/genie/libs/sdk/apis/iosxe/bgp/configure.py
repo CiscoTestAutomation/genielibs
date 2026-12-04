@@ -3558,3 +3558,29 @@ def configure_bgp_update_source(device, bgp_as, neighbor_ip, source_interface):
         )
 
 
+def configure_bgp_fast_external_fallover(device, bgp_as):
+    """Enable BGP fast external fallover for an autonomous system.
+
+    Args:
+        device (obj): Device to configure.
+        bgp_as (str or int): BGP autonomous-system number.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If configuration fails.
+    """
+    commands = [
+        f"router bgp {bgp_as}",
+        " bgp fast-external-fallover",
+    ]
+    try:
+        device.configure(commands)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not enable BGP fast external fallover for AS {bgp_as}. "
+            f"Error:\n{e}"
+        )
+
+

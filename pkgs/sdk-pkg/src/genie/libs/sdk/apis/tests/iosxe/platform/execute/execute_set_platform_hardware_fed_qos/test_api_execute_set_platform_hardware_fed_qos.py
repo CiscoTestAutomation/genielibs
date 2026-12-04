@@ -1,35 +1,35 @@
-import os
 import unittest
-from pyats.topology import loader
-from genie.libs.sdk.apis.iosxe.platform.execute import execute_set_platform_hardware_fed_qos
+from unittest import TestCase
+from unittest.mock import Mock
+
+from genie.libs.sdk.apis.iosxe.platform.execute import (
+    execute_set_platform_hardware_fed_qos,
+)
 
 
-class TestExecuteSetPlatformHardwareFedQos(unittest.TestCase):
-
-    @classmethod
-    def setUpClass(self):
-        testbed = f"""
-        devices:
-          startrek-1:
-            connections:
-              defaults:
-                class: unicon.Unicon
-              a:
-                command: mock_device_cli --os iosxe --mock_data_dir {os.path.dirname(__file__)}/mock_data --state connect
-                protocol: unknown
-            os: iosxe
-            platform: cat9k
-            type: router
-        """
-        self.testbed = loader.load(testbed)
-        self.device = self.testbed.devices['startrek-1']
-        self.device.connect(
-            learn_hostname=True,
-            init_config_commands=[],
-            init_exec_commands=[]
-        )
+class TestExecuteSetPlatformHardwareFedQos(TestCase):
 
     def test_execute_set_platform_hardware_fed_qos(self):
-        result = execute_set_platform_hardware_fed_qos(self.device, 'active', 'multicast', 'Hu1/0/5', 'switch', 5, 'attach')
-        expected_output = None
-        self.assertEqual(result, expected_output)
+        device = Mock()
+        device.execute.return_value = None
+
+        result = execute_set_platform_hardware_fed_qos(
+            device,
+            "active",
+            "multicast",
+            "Hu1/0/5",
+            "switch",
+            5,
+            "attach",
+        )
+
+        self.assertIsNone(result)
+        expected_commands = (
+            "set platform hardware fed switch active qos multicast "
+            "interface Hu1/0/5 oq_id 5 attach"
+        )
+        device.execute.assert_called_once_with(expected_commands)
+
+
+if __name__ == "__main__":
+    unittest.main()

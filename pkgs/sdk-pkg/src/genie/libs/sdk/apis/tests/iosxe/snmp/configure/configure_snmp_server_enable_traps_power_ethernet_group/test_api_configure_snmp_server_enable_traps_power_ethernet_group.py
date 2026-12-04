@@ -1,35 +1,26 @@
-import os
-import unittest
-from pyats.topology import loader
-from genie.libs.sdk.apis.iosxe.snmp.configure import configure_snmp_server_enable_traps_power_ethernet_group
+from unittest import TestCase
+from unittest.mock import Mock
+
+from genie.libs.sdk.apis.iosxe.snmp.configure import (
+    configure_snmp_server_enable_traps_power_ethernet_group,
+)
 
 
-class TestConfigureSnmpServerEnableTrapsPowerEthernetGroup(unittest.TestCase):
-
-    @classmethod
-    def setUpClass(self):
-        testbed = f"""
-        devices:
-          stack3-frkl-1:
-            connections:
-              defaults:
-                class: unicon.Unicon
-              a:
-                command: mock_device_cli --os iosxe --mock_data_dir {os.path.dirname(__file__)}/mock_data --state connect
-                protocol: unknown
-            os: iosxe
-            platform: c9500
-            type: c9500
-        """
-        self.testbed = loader.load(testbed)
-        self.device = self.testbed.devices['stack3-frkl-1']
-        self.device.connect(
-            learn_hostname=True,
-            init_config_commands=[],
-            init_exec_commands=[]
-        )
+class TestConfigureSnmpServerEnableTrapsPowerEthernetGroup(TestCase):
 
     def test_configure_snmp_server_enable_traps_power_ethernet_group(self):
-        result = configure_snmp_server_enable_traps_power_ethernet_group(self.device, '1', '172.20.249.11', '2c', 'None', 'ro')
-        expected_output = None
-        self.assertEqual(result, expected_output)
+        device = Mock()
+        result = configure_snmp_server_enable_traps_power_ethernet_group(
+            device, '1', '172.20.249.11', '2c', 'None', 'ro'
+        )
+
+        self.assertIsNone(result)
+        device.configure.assert_called_once_with(
+            [
+                'snmp-server enable traps power-ethernet group 1',
+                'snmp-server host 172.20.249.11 2c',
+                'snmp-server enable traps power-ethernet police',
+                'snmp-server community None ro',
+                'snmp-server manager',
+            ]
+        )

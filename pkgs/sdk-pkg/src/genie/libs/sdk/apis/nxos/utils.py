@@ -501,6 +501,7 @@ def copy_from_device(device,
                      timestamp=False,
                      http_auth=True,
                      use_kstack=True,
+                     return_filename=False,
                      **kwargs):
     """
     Copy a file from the device to the server or local system (where the script is running).
@@ -519,6 +520,8 @@ def copy_from_device(device,
         use_kstack (bool): Use faster version of copy, defaults True
                            Not supported with a file transfer protocol
                            prompting for a username and password
+        return_filename (bool): Return the copied filename for a local copy
+            instead of the transfer output (default: False).
 
     Returns:
         (str, None): console output if successful, None if not
@@ -548,6 +551,7 @@ def copy_from_device(device,
         timestamp=timestamp,
         http_auth=http_auth,
         use_kstack=use_kstack,
+        return_filename=return_filename,
         **kwargs)
 
 def device_recovery_boot(device, console_activity_pattern=None, console_breakboot_char=None,

@@ -10,6 +10,53 @@ from unicon.core.errors import SubCommandFailure
 # Genie
 from genie.metaparser.util.exceptions import SchemaEmptyParserError
 
+
+def configure_pki_enforce_common_criteria(device, timeout=30):
+    """Enable PKI Common Criteria NDcPPv4.0 enforcement.
+
+    Args:
+        device ('obj'): Device object.
+        timeout ('int', optional): Configuration timeout in seconds. Default 30.
+
+    Returns:
+        None
+
+    Raises:
+        SubCommandFailure: The device rejects the configuration.
+    """
+    try:
+        device.configure(
+            "crypto pki enforce common-criteria-NDcPPv4.0", timeout=timeout
+        )
+    except SubCommandFailure as error:
+        raise SubCommandFailure(
+            f"Failed to enable PKI Common Criteria enforcement: {error}"
+        ) from error
+
+
+def unconfigure_pki_enforce_common_criteria(device, timeout=30):
+    """Disable PKI Common Criteria NDcPPv4.0 enforcement.
+
+    Args:
+        device ('obj'): Device object.
+        timeout ('int', optional): Configuration timeout in seconds. Default 30.
+
+    Returns:
+        None
+
+    Raises:
+        SubCommandFailure: The device rejects the configuration.
+    """
+    try:
+        device.configure(
+            "no crypto pki enforce common-criteria-NDcPPv4.0", timeout=timeout
+        )
+    except SubCommandFailure as error:
+        raise SubCommandFailure(
+            f"Failed to disable PKI Common Criteria enforcement: {error}"
+        ) from error
+
+
 def configure_crypto_pki_server(device,
                                 server_name=None,
                                 password=None,
@@ -642,6 +689,47 @@ def configure_trustpoint(device,
                 "Error:\n{error}".format(error=e)
         )
     )
+
+
+def configure_pki_mldsa_keypair(
+    device, trustpoint, key_label, parameter_set, timeout=30
+):
+    """Bind an ML-DSA key pair to a PKI trustpoint.
+
+    Args:
+        device ('obj'): Device object.
+        trustpoint ('str'): Nonempty, single-token trustpoint name.
+        key_label ('str'): Nonempty, single-token ML-DSA key-pair label.
+        parameter_set ('int'): ML-DSA parameter set: 44, 65, or 87.
+        timeout ('int', optional): Configuration timeout in seconds. Default 30.
+
+    Returns:
+        None
+
+    Raises:
+        ValueError: An argument is invalid.
+        SubCommandFailure: The device rejects the trustpoint configuration.
+    """
+    if not isinstance(parameter_set, int) or parameter_set not in (44, 65, 87):
+        raise ValueError("parameter_set must be one of the integers 44, 65, or 87")
+    for name, value in (("trustpoint", trustpoint), ("key_label", key_label)):
+        if (not isinstance(value, str) or not value or not value.isprintable()
+                or any(character.isspace() for character in value)):
+            raise ValueError(f"{name} must be a nonempty, single CLI token")
+
+    commands = [
+        f"crypto pki trustpoint {trustpoint}",
+        f"mldsakeypair {key_label} {parameter_set}",
+        "exit",
+    ]
+    try:
+        device.configure(commands, timeout=timeout)
+    except SubCommandFailure as error:
+        raise SubCommandFailure(
+            f"Failed to bind ML-DSA key {key_label} to trustpoint "
+            f"{trustpoint}: {error}"
+        ) from error
+
 
 def configure_crypto_pki_profile(device,
                       prof_name,

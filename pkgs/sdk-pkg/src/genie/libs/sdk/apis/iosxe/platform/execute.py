@@ -31,6 +31,49 @@ from unicon.plugins.utils import get_device_mode
 # Logger
 log = logging.getLogger(__name__)
 
+
+def execute_terminal_no_editing(device):
+    """Disable terminal line editing for the current CLI session.
+
+    Args:
+        device (obj): Connected device whose terminal session to update.
+
+    Returns:
+        str: Device response to the terminal command.
+
+    Raises:
+        SubCommandFailure: If command execution fails.
+    """
+    try:
+        return device.execute("terminal no editing")
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not disable terminal line editing on {device.name}: {e}"
+        )
+
+
+def execute_show_platform_hardware_qfp_active_feature_cts_datapath_cache_data(
+    device,
+):
+    """Execute the QFP CTS datapath cache-data show command.
+
+    Args:
+        device (obj): Connected IOS XE device.
+
+    Returns:
+        str: Raw device output for the CTS datapath cache-data command.
+
+    Raises:
+        SubCommandFailure: If command execution fails.
+    """
+    command = "show platform hardware qfp active feature cts datapath cache-data"
+    try:
+        return device.execute(command)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not execute '{command}' on {device.name}: {e}"
+        )
+
 # Console-speed bits in the IOS-XE config-register (bits 5, 11, 12).
 CONSOLE_SPEED_MASK = 0x1820
 
@@ -472,17 +515,23 @@ def delete_unprotected_files(device,
 
     protected_set = set()
     fu_device = FileUtils.from_device(device)
+    directory_path = directory
+    if ' ' in directory_path and not (directory_path.startswith('"') and directory_path.endswith('"')):
+        directory_path = f'"{directory_path}"'
+    dir_command = f'dir {directory_path}'
+    # Parser lookup cannot match spaced path arguments; use captured output.
+    parse_command = 'dir' if ' ' in directory else dir_command
     try:
-        if recursive and dir_output is None:
+        if (recursive or ' ' in directory) and dir_output is None:
             # Large recursive listings such as bootflash:/core/ can exceed the
             # parser-led execution timeout. Execute with the supplied timeout
             # first, then parse the collected output.
-            log.debug('Listing recursive directory "%s" with timeout %s seconds', directory, timeout)
+            log.debug('Listing directory "%s" with timeout %s seconds', directory, timeout)
             listing_timeout = timeout
             if deadline is not None:
                 listing_timeout = _get_disk_cleanup_operation_timeout(deadline, timeout)
-            dir_output = device.execute(f'dir {directory}', timeout=listing_timeout)
-        parsed_dir_output = device.parse(f'dir {directory}', output=dir_output)
+            dir_output = device.execute(dir_command, timeout=listing_timeout)
+        parsed_dir_output = device.parse(parse_command, output=dir_output)
     except SchemaEmptyParserError:
         # A directory can disappear between reading its parent and listing it.
         # IOS-XE returns an error instead of a directory listing in that case;
@@ -1003,6 +1052,30 @@ def hardware_qfp_active_feature_alg_statistics_sip_clear(device):
     except SubCommandFailure as e:
         log.error(e)
         raise SubCommandFailure(f"Could not execute cler qfp stats sip command")
+
+
+def execute_show_platform_hardware_qfp_active_feature_alg_statistics_clear(device):
+    """Clear all ALG statistics on an IOS-XE QFP.
+
+    Executes the generic ALG clear command, which is distinct from the
+    SIP-specific clear command.
+
+    Args:
+        device (obj): Connected IOS-XE device.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If the device rejects or cannot execute the command.
+    """
+    command = "show platform hardware qfp active feature alg statistics clear"
+    try:
+        device.execute(command)
+    except SubCommandFailure as error:
+        raise SubCommandFailure(
+            f"Failed to clear QFP ALG statistics on {device.name}. Error: {error}"
+        ) from error
 
 def hardware_qfp_active_ipsec_data_drop_clear(device):
     """ execute clear harware active ipsec data drop clear command
@@ -3021,6 +3094,41 @@ def execute_hw_module_beacon_slot_port_status(device, line_card, port_number, st
     try:
         output = device.execute(cmd, timeout=timeout)
         return output
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to execute '{cmd}' on device {device.name}. Error:\n{e}"
+        )
+
+
+def execute_redundancy_force_switchover_fp(device, timeout=180):
+    """Execute 'redundancy force-switchover fp' on device.
+
+    Issues the forwarding-processor (FP) switchover command and handles the
+    confirmation prompt. The caller is responsible for verifying the FP role
+    change afterwards (for example by polling 'show platform').
+
+    Args:
+        device ('obj'): Device object
+        timeout ('int', optional): Max time for command execution
+            (default: 180)
+
+    Returns:
+        str: Command output
+
+    Raises:
+        SubCommandFailure
+    """
+
+    dialog = Dialog([
+        Statement(
+            pattern=r".*\[confirm\].*",
+            action='sendline()',
+            loop_continue=True,
+            continue_timer=False)
+    ])
+    cmd = "redundancy force-switchover fp"
+    try:
+        return device.execute(cmd, reply=dialog, timeout=timeout)
     except SubCommandFailure as e:
         raise SubCommandFailure(
             f"Failed to execute '{cmd}' on device {device.name}. Error:\n{e}"

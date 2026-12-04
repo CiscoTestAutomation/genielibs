@@ -2,6 +2,7 @@
 import os
 import re
 import logging
+import hashlib
 
 # pyATS
 from pyats.easypy import runtime
@@ -14,6 +15,111 @@ from genie.utils import Dq
 
 # Logger
 log = logging.getLogger(__name__)
+
+
+def _copy_result_verified(result):
+    """Return True only for an explicitly verified copy result."""
+    return (isinstance(result, dict) and
+            result.get('status') == 'success' and
+            result.get('verified') is True)
+
+
+def _collect_health_files(device, directories, keyword, kind, baseline_only,
+                          delete_files, archive_dir, output=None):
+    """Collect new artifacts using a baseline for each accessible filesystem.
+
+    Failed scans never establish a baseline. A source is deleted only when
+    ``copy_from_device`` explicitly confirms a verified copy. State is kept in
+    the Health runtime so parallel Health actions share the device baseline.
+
+    Args:
+        device: Connected IOS XE device with an initialized Health runtime.
+        directories (list): Device directories, including their trailing path
+            separators, such as ``flash:/core/`` or ``crashinfo:``.
+        keyword (list): Filename substrings identifying the artifact kind.
+        kind (str): ``core`` or ``crashinfo``, used for state and report keys.
+        baseline_only (bool): Record existing files without copying or deleting.
+        delete_files (bool): Delete each source after a verified archive copy.
+        archive_dir (str or None): Archive root; None uses runtime.directory.
+        output (str or None): Optional directory output passed to the parser.
+
+    Returns:
+        dict: Health data containing the artifact count, per-file copy/delete
+        status, and the number and names of directories with failed scans.
+        A verified copy's ``archive_path`` identifies the actual destination
+        file returned by the transfer API, including its selected filename.
+
+    Raises:
+        RuntimeError: Health runtime state has not been initialized.
+        ValueError: A directory contains unsupported characters.
+    """
+    if getattr(runtime, 'health_data', None) is None:
+        raise RuntimeError('Artifact collection requires initialized Health state')
+    runtime.health_data.setdefault(device.name, runtime.synchro.dict())
+    state_key = '{}_collection'.format(kind)
+    state = dict(runtime.health_data[device.name].get(state_key, {}))
+    baselines = state.setdefault('baselines', {})
+    collected = set(state.get('collected', []))
+    safe_name = re.sub(r'[^A-Za-z0-9_.-]', '_', device.name)
+    device_hash = hashlib.sha256(device.name.encode()).hexdigest()[:12]
+    destination = os.path.join(archive_dir or runtime.directory, 'clean_health',
+                               '{}-{}'.format(safe_name, device_hash), kind)
+    found = []
+    errors = []
+    for storage in dict.fromkeys(directories):
+        if not re.fullmatch(r'[A-Za-z0-9_.:/-]+', storage):
+            raise ValueError('Invalid artifact directory: {}'.format(storage))
+        files = set()
+        try:
+            parsed = device.parse('dir {}'.format(storage), output=output)
+            if parsed:
+                for name in parsed.q.get_values('files'):
+                    if (isinstance(name, str) and name not in ('.', '..') and
+                            re.fullmatch(r'[A-Za-z0-9_.-]+', name) and
+                            any(value in name for value in keyword)):
+                        files.add(storage + name)
+        except SchemaEmptyParserError:
+            pass
+        except Exception as error:
+            log.warning('Artifact scan failed for %s: %s', storage, error)
+            errors.append(storage)
+            continue
+        if storage not in baselines:
+            baselines[storage] = sorted(files)
+            log.info('Health baseline for %s: %s existing files', storage, len(files))
+            continue
+        if baseline_only:
+            continue
+        for source in sorted(files - set(baselines[storage]) - collected):
+            record = {'filename': source, 'copied': False, 'deleted': False}
+            found.append(record)
+            # A per-source directory avoids collisions between active,
+            # standby, and member filesystems with the same basename.
+            source_hash = hashlib.sha256(source.encode()).hexdigest()[:12]
+            target = os.path.join(destination, source_hash)
+            os.makedirs(target, mode=0o700, exist_ok=True)
+            try:
+                result = device.api.copy_from_device(
+                    local_path=source, remote_path=target, protocol='http',
+                    remote_path_is_dir=True, return_result=True,
+                    verify_transfer=True)
+                if not _copy_result_verified(result):
+                    log.warning('Retaining %s: artifact copy was not verified', source)
+                    continue
+                record['copied'] = True
+                record['archive_path'] = result['resolved_destination']
+                if delete_files:
+                    device.execute('delete /force {}'.format(source))
+                    record['deleted'] = True
+                collected.add(source)
+            except Exception as error:
+                log.warning('Artifact collection failed for %s: %s', source, error)
+    state['collected'] = sorted(collected)
+    runtime.health_data[device.name][state_key] = state
+    count_key, files_key = (('num_of_cores', 'corefiles') if kind == 'core'
+                            else ('num_of_crashfiles', 'crashfiles'))
+    return {'health_data': {count_key: len(found), files_key: found,
+                            'scan_errors': errors, 'scan_error_count': len(errors)}}
 
 
 def health_cpu(device,
@@ -431,6 +537,10 @@ def health_core(device,
                 archive=False,
                 delete_core=False,
                 health=True,
+                remote_path_is_dir=None,
+                collect_to_runinfo=False,
+                baseline_only=False,
+                archive_dir=None,
                 **kwargs):
     '''Get the default directory of this device
 
@@ -446,7 +556,10 @@ def health_core(device,
             remote_device (`str`): remote device in testbed yaml
                                    Default to None
             remote_path (`str`): path with/without file on remote device
-                                 Default to None
+            remote_path_is_dir (`bool`): whether ``remote_path`` is a remote
+                                        directory. Default to None. If
+                                        omitted, the copy API preserves its
+                                        legacy inference.
             remote_via (`str`) : specify connection to get ip
                                  Default to None
             protocol (`str`): protocol for copy. Default to scp
@@ -459,6 +572,15 @@ def health_core(device,
                                   Defaults to False
             health (`bool`): wheather return health_data format or not
                              Default to True
+            collect_to_runinfo (`bool`): Collect new files through the verified
+                copy API into the Health archive. Defaults to False. This mode
+                returns Health data and ignores remote-server/decode options.
+            baseline_only (`bool`): In collection mode, record existing files
+                without copying or deleting them. Defaults to False. Each
+                filesystem's first successful scan always records a baseline.
+            archive_dir (`str`): Root of the run archive for collection mode.
+                Defaults to the runtime directory. Files are stored beneath
+                clean_health in separate device and source directories.
             ### CISCO INTERNAL ###
             decode      (`bool`): flag to enable for decoding core
                                   copy core file to remote_server and decode on remote_server
@@ -466,7 +588,10 @@ def health_core(device,
                                     Default to 300
 
         Returns:
-            health_data (`dict`): return health_data format.
+            health_data (`dict`): return health_data format. In verified
+                collection mode, each file includes ``copied`` and ``deleted``
+                flags and a verified copy's ``archive_path``. ``scan_errors``
+                and ``scan_error_count`` identify unsuccessful directory scans.
                                   ex.)
                                   {
                                       "health_data": {
@@ -511,6 +636,11 @@ def health_core(device,
 
     else:
         dirs = default_dir
+
+    if collect_to_runinfo:
+        return _collect_health_files(
+            device, [path.rstrip('/') + '/' for path in dirs], keyword,
+            'core', baseline_only, delete_core, archive_dir, output)
 
     # convert from device name to device object
     fileutils = False
@@ -592,17 +722,33 @@ def health_core(device,
                         # if protocol is 'http', will use FileUtils only with local_path
                         # proxy of device will be detected automatically. if proxy,
                         # proxy will be used as remote_device
+                        copy_kwargs = {}
+                        if delete_core:
+                            copy_kwargs.update(return_result=True,
+                                               verify_transfer=True)
+                        if remote_path_is_dir is not None:
+                            copy_kwargs['remote_path_is_dir'] = (
+                                remote_path_is_dir)
                         if protocol == 'http':
-                            device.api.copy_from_device(local_path)
+                            copy_result = device.api.copy_from_device(
+                                local_path, **copy_kwargs)
                         else:
-                            device.api.copy_from_device(
+                            copy_result = device.api.copy_from_device(
                                 protocol=protocol,
                                 server=remote_device,
                                 remote_path=remote_path,
                                 local_path=local_path,
-                                vrf=vrf)
+                                vrf=vrf,
+                                **copy_kwargs)
 
-                        copy_success = True
+                        copy_success = (
+                            _copy_result_verified(copy_result)
+                            if delete_core else True
+                        )
+                        if delete_core and not copy_success:
+                            log.warning(
+                                'Retaining core file %s because the copy '
+                                'was not verified', local_path)
                     except Exception as e:
                         log.warn(
                             '{protocol} has failed to copy core file to remote device {rd}: {e}'
@@ -776,6 +922,9 @@ def health_crashinfo(device,
                      delete_files=False,
                      copy_files=True,
                      health=True,
+                     collect_to_runinfo=False,
+                     baseline_only=False,
+                     archive_dir=None,
                      **kwargs):
     '''Detect IOS XE crashinfo tar.gz files on the device, copy them to the
     pyATS runinfo directory, and optionally delete them from the device.
@@ -800,7 +949,8 @@ def health_crashinfo(device,
             output          (`str`) : Pre-collected output of a ``dir`` command
                                       (used in unit tests / mock replay).
             keyword        (`list`) : Substrings to match against filenames.
-                                      Defaults to ``['crashinfo']``.
+                                      Defaults to ``['crashinfo']``; verified
+                                      collection also includes ``system-report``.
                                       Matches both styles:
                                         - Cat9K: ``<host>_crashinfo_1_RP_00_00_<ts>``
                                         - ASR1K: ``crashinfo_RP_00_00_<ts>.tar.gz``
@@ -812,6 +962,15 @@ def health_crashinfo(device,
                                       ``True`` (normal health-check mode).
                                       Return raw file list when ``False``.
                                       Defaults to ``True``.
+            collect_to_runinfo (`bool`): Use per-filesystem Health baselines
+                and verified archive copies. Defaults to False. This mode
+                returns Health data and requires initialized Health state.
+            baseline_only (`bool`): In collection mode, record existing files
+                without copying or deleting them. Defaults to False. Failed
+                scans are retried; they never establish an empty baseline.
+            archive_dir (`str`): Root of the run archive for collection mode.
+                Defaults to the runtime directory. Artifacts are stored under
+                clean_health in separate device and source directories.
 
         Returns:
             health_data (`dict`): health_data format when ``health=True``.
@@ -827,12 +986,17 @@ def health_crashinfo(device,
                     }
                 }
             all_crashfiles (`list`): flat list of file paths when ``health=False``.
+            In verified collection mode the return value is always Health data;
+            file records include ``copied``, ``deleted``, and a verified copy's
+            ``archive_path``. ``scan_errors`` and ``scan_error_count`` identify
+            unsuccessful directory scans.
     '''
     # Avoid mutable default argument pitfall — same pattern as health_core
     if default_dir is None:
         default_dir = ['crashinfo:']
     if keyword is None:
-        keyword = ['crashinfo']
+        keyword = (['crashinfo', 'system-report'] if collect_to_runinfo
+                   else ['crashinfo'])
 
     all_crashfiles = []
     dirs = []
@@ -879,6 +1043,13 @@ def health_crashinfo(device,
 
     else:
         dirs = default_dir
+
+    if collect_to_runinfo:
+        return _collect_health_files(
+            device, [path if path.endswith((':', '/')) else path + ':'
+                     for path in dirs], keyword, 'crashinfo',
+            baseline_only or (not copy_files and not delete_files),
+            delete_files, archive_dir, output)
 
     # -----------------------------------------------------------------------
     # Retrieve or initialize baseline from runtime.health_data
@@ -1006,12 +1177,26 @@ def health_crashinfo(device,
                     os.chmod(dest_dir, 0o755)
                 log.info(f'Copying {crashfile} to {dest_dir}')
                 try:
-                    device.api.copy_from_device(
+                    copy_kwargs = {}
+                    if delete_files:
+                        copy_kwargs.update(return_result=True,
+                                           verify_transfer=True)
+                    copy_result = device.api.copy_from_device(
                                     local_path=crashfile,
-                                    remote_path=dest_dir)
-                    copy_success = True
+                                    remote_path=dest_dir,
+                                    remote_path_is_dir=True,
+                                    **copy_kwargs)
+                    copy_success = (
+                        _copy_result_verified(copy_result)
+                        if delete_files else True
+                    )
+                    if delete_files and not copy_success:
+                        log.warning(
+                            f'Retaining {crashfile} because the copy was '
+                            'not verified')
                     log.info(
-                        f'Successfully copied {crashfile} to {dest_dir}')
+                        f'Copy attempt completed for {crashfile} '
+                        f'to {dest_dir}')
                 except Exception as e:
                     log.warning(
                         f'Failed to copy {crashfile} to {dest_dir}: {e}')

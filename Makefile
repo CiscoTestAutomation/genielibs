@@ -49,6 +49,7 @@ RELATED_PKGS += genie.libs.filetransferutils
 DEPENDENCIES = restview psutil Sphinx==7.4.7 wheel asynctest 'pysnmp==7.1.22' 'pyasn1>=0.6.4'
 DEPENDENCIES += sphinx-rtd-theme==3.1.0 pyftpdlib tftpy\<0.8.1 robotframework
 DEPENDENCIES += Cython requests "ruamel.yaml.clib<0.2.15" ruamel.yaml grpcio protobuf jinja2 pyVmomi asyncssh
+DEPENDENCIES += "python-multipart>=0.0.32,<0.1"
 # Internal variables.
 # (note - build examples & templates last because it will fail uploading to pypi
 #  due to duplicates, and we'll for now accept that error)

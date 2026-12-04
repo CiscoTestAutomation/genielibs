@@ -939,6 +939,46 @@ def configure_snmp_server_enable_traps_power_ethernet_group(device, number, ip, 
     except SubCommandFailure as e:
         raise SubCommandFailure(f"Failed to configure snmp-server enable traps power-ethernet group on the device. Error:\n{e}")
 
+def configure_snmp_mib_flash_cache(device):
+    """
+        Configures the SNMP MIB flash cache
+        Args:
+            device ('obj'): device to use
+        Returns:
+            None
+        Raises:
+            SubCommandFailure
+    """
+    log.debug(f"Configuring SNMP MIB flash cache on {device}")
+    try:
+        device.configure("snmp mib flash cache")
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not configure SNMP MIB flash cache. Error:\n{e}")
+
+
+def unconfigure_snmp_mib_flash_cache(device, timeout=None):
+    """
+        Unconfigures the SNMP MIB flash cache
+        Args:
+            device ('obj'): device to use
+            timeout ('int'): Optional CLI timeout in seconds
+        Returns:
+            None
+        Raises:
+            SubCommandFailure
+    """
+    log.debug(f"Unconfiguring SNMP MIB flash cache on {device}")
+    try:
+        if timeout is None:
+            device.configure("no snmp mib flash cache")
+        else:
+            device.configure("no snmp mib flash cache", timeout=timeout)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not unconfigure SNMP MIB flash cache. Error:\n{e}")
+
+
 def configure_snmp_server_manager(device):
     """
         Configures the snmp-server manager

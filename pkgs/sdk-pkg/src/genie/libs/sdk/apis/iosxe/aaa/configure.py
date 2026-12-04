@@ -4293,3 +4293,76 @@ def configure_aaa_group_server_radius(device, server_group, server_name=None,
             "Failed to configure aaa group server radius {server_group}. "
             "Error: {e}".format(server_group=server_group, e=e)
         )
+
+
+def configure_password_encryption_aes(device):
+    """Enable AES password encryption without configuring or replacing a master key.
+
+    Args:
+        device ('obj'): Device object. An AES master key must already exist.
+    Returns:
+        None
+    Raises:
+        SubCommandFailure: Failed to enable AES password encryption.
+    """
+    try:
+        device.configure('password encryption aes')
+    except SubCommandFailure as error:
+        raise SubCommandFailure('Could not enable AES password encryption') from error
+
+
+def unconfigure_password_encryption_aes(device):
+    """Disable AES password encryption without deleting the master key.
+
+    Args:
+        device ('obj'): Device object.
+    Returns:
+        None
+    Raises:
+        SubCommandFailure: Failed to disable AES password encryption.
+    """
+    try:
+        device.configure('no password encryption aes')
+    except SubCommandFailure as error:
+        raise SubCommandFailure('Could not disable AES password encryption') from error
+
+
+def configure_radius_group_deadtime(device, server_group, deadtime):
+    """Configure a RADIUS server group's deadtime in minutes.
+
+    Args:
+        device ('obj'): Device object.
+        server_group ('str'): RADIUS server group name.
+        deadtime ('int'): Minutes to skip unresponsive servers, from 0 to 1440.
+    Returns:
+        None
+    Raises:
+        SubCommandFailure: Failed to configure group deadtime.
+    """
+    try:
+        device.configure([
+            f'aaa group server radius {server_group}',
+            f'deadtime {deadtime}',
+        ])
+    except SubCommandFailure as error:
+        raise SubCommandFailure('Could not configure RADIUS group deadtime') from error
+
+
+def unconfigure_radius_group_deadtime(device, server_group):
+    """Remove a RADIUS server group's configured deadtime.
+
+    Args:
+        device ('obj'): Device object.
+        server_group ('str'): Existing RADIUS server group name.
+    Returns:
+        None
+    Raises:
+        SubCommandFailure: Failed to remove group deadtime.
+    """
+    try:
+        device.configure([
+            f'aaa group server radius {server_group}',
+            'no deadtime',
+        ])
+    except SubCommandFailure as error:
+        raise SubCommandFailure('Could not remove RADIUS group deadtime') from error

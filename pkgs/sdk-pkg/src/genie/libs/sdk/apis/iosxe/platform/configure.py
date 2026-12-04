@@ -15,6 +15,74 @@ from genie.libs.sdk.apis.iosxe.management.configure import configure_ip_ssh_vers
 log = logging.getLogger(__name__)
 
 
+def configure_platform_urpf_loose_counter(
+    device, address_family, suppression_mode='asymmetric_only'
+):
+    """Configure the loose-mode uRPF counter suppression policy.
+
+    Args:
+        device (obj): Device on which to configure the policy.
+        address_family (str): Address family, either ``ipv4`` or ``ipv6``.
+        suppression_mode (str, optional): Counter suppression mode.
+            Defaults to ``asymmetric_only``.
+
+    Returns:
+        None.
+
+    Raises:
+        ValueError: If ``address_family`` is not ``ipv4`` or ``ipv6``.
+        SubCommandFailure: If the policy cannot be configured.
+    """
+    if address_family not in ('ipv4', 'ipv6'):
+        raise ValueError("address_family must be 'ipv4' or 'ipv6'")
+
+    command = (
+        f'platform urpf loose counter {address_family} '
+        f'supress {suppression_mode}'
+    )
+    try:
+        device.configure(command)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f'Failed to configure uRPF loose counter policy on '
+            f'{device.name}. Error:\n{e}'
+        )
+
+
+def unconfigure_platform_urpf_loose_counter(
+    device, address_family, suppression_mode='asymmetric_only'
+):
+    """Remove the loose-mode uRPF counter suppression policy.
+
+    Args:
+        device (obj): Device from which to remove the policy.
+        address_family (str): Address family, either ``ipv4`` or ``ipv6``.
+        suppression_mode (str, optional): Counter suppression mode.
+            Defaults to ``asymmetric_only``.
+
+    Returns:
+        None.
+
+    Raises:
+        ValueError: If ``address_family`` is not ``ipv4`` or ``ipv6``.
+        SubCommandFailure: If the policy cannot be removed.
+    """
+    if address_family not in ('ipv4', 'ipv6'):
+        raise ValueError("address_family must be 'ipv4' or 'ipv6'")
+
+    command = (
+        f'no platform urpf loose counter {address_family} '
+        f'supress {suppression_mode}'
+    )
+    try:
+        device.configure(command)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f'Failed to unconfigure uRPF loose counter policy on '
+            f'{device.name}. Error:\n{e}'
+        )
+
+
 def configure_autoboot(device):
     """Configure autoboot.
 
@@ -2970,6 +3038,52 @@ def configure_policy_map_control(device, subscriber, class_number, action_number
     else:
         config.append(f'{class_number} class always')
     config.append(f'{action_number} activate interface-template {template_name}')
+    try:
+        device.configure(config, reply=dialog)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(f"Failed to configure policy-map type control on device {device.name}. Error:\n{e}")
+
+def configure_policy_map_control_action_table_map(device, subscriber, class_number, action_number, table_map_name, match_type=None, action=None):
+    """ Configures policy-map type control
+        Example : policy-map type control subscriber policy_name
+                    event identity-update match-all
+                      10 class always do-until-failure
+                      10 map attribute-to-service table TABLE_MAP
+        
+        Args:
+            device ('obj'): device to use
+            subscriber ('str'): name of identity policy-map
+            class_number ('int'): class number (Range: 1-254)
+            action_number ('int'): action number (Range 1-254)
+            table_map_name ('str'): name of table map
+            match_type ('str'): match classes to evaluate (Eg. match-all, match-first)
+            action ('str'): execute action (Eg. do-all, do-until-failure, do-until-success)
+        Returns:
+            None
+        Raises:
+            SubCommandFailure
+    """
+    dialog = Dialog(
+        [
+            Statement(
+                pattern=r'.*Do you want to continue\?\s\[yes\].*',
+                action='sendline()',
+                loop_continue=True,
+                continue_timer=False
+            )
+        ]
+    )
+    log.info(f"Configuring policy-map type control on {device.name}")
+    config = [f'policy-map type control subscriber {subscriber}']
+    if match_type:
+        config.append(f'event identity-update {match_type}')
+    else:
+        config.append('event identity-update')
+    if action:
+        config.append(f'{class_number} class always {action}')
+    else:
+        config.append(f'{class_number} class always')
+    config.append(f'{action_number} map attribute-to-service table {table_map_name}')
     try:
         device.configure(config, reply=dialog)
     except SubCommandFailure as e:

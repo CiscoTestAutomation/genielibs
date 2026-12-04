@@ -671,6 +671,79 @@ def get_interface_packet_counter(
     return counter
 
 
+def get_interface_packet_counters(device, interface):
+    """Get input and output packet counters for an interface.
+
+    The IOS XE ``show interfaces <interface>`` parser normally provides
+    ``counters.in_pkts`` and ``counters.out_pkts``. Some Pagent images return
+    valid interface output that the installed parser cannot parse or whose
+    parsed counter keys differ. For those images, this API falls back to the
+    CLI lines ``<count> packets input`` and ``<count> packets output``.
+
+    Args:
+        device (obj): Device from which to retrieve interface counters.
+        interface (str): Interface name to query.
+
+    Returns:
+        dict: Packet counts with integer ``input`` and ``output`` keys.
+
+    Raises:
+        RuntimeError: If the CLI output does not include both packet counters.
+    """
+    command = "show interfaces {interface}".format(interface=interface)
+
+    def find_counter(value, accepted_keys):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                normalized = re.sub(r"[^a-z0-9]", "", str(key).lower())
+                if (normalized in accepted_keys and isinstance(item, int)
+                        and not isinstance(item, bool)):
+                    return item
+                result = find_counter(item, accepted_keys)
+                if result is not None:
+                    return result
+        elif isinstance(value, list):
+            for item in value:
+                result = find_counter(item, accepted_keys)
+                if result is not None:
+                    return result
+        return None
+
+    try:
+        parsed = device.parse(command)
+    except Exception as exc:
+        log.debug(
+            "Genie could not parse interface counters on %s: %s",
+            device.name, exc
+        )
+        parsed = None
+
+    input_count = find_counter(parsed, {
+        "inpkts", "inputpkts", "packetsinput", "inputpackets"
+    })
+    output_count = find_counter(parsed, {
+        "outpkts", "outputpkts", "packetsoutput", "outputpackets"
+    })
+    if input_count is not None and output_count is not None:
+        return {"input": input_count, "output": output_count}
+
+    # Pagent images may expose these counters in CLI output without a parser
+    # schema. Keep this compatibility fallback inside the reusable SDK API.
+    output = str(device.execute(command))
+    input_match = re.search(r"(?im)([\d,]+)\s+packets\s+input\b", output)
+    output_match = re.search(r"(?im)([\d,]+)\s+packets\s+output\b", output)
+    if not input_match or not output_match:
+        raise RuntimeError(
+            "Could not read input/output packet counters for {} on {}".format(
+                interface, device.name
+            )
+        )
+    return {
+        "input": int(input_match.group(1).replace(",", "")),
+        "output": int(output_match.group(1).replace(",", "")),
+    }
+
+
 def get_neighboring_device_interface(device, testbed, interface):
     """ Get neighbor device interface
 

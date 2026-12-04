@@ -126,6 +126,39 @@ def unconfigure_nat_overload_rule(
         )
     return out
 
+def unconfigure_nat_interface_rule(
+    device,
+    access_list_name,
+    interface,
+    overload=False,
+):
+    """Remove an inside-source NAT interface rule.
+
+    Args:
+        device ('obj'): Device to use.
+        access_list_name ('str'): Access-list name or number.
+        interface ('str'): Outside interface used by the rule.
+        overload ('bool', optional): Include the overload keyword. Defaults
+            to False.
+
+    Returns:
+        Console output.
+
+    Raises:
+        SubCommandFailure: NAT interface rule could not be removed.
+    """
+    command = (
+        f"no ip nat inside source list {access_list_name} interface {interface}"
+    )
+    if overload:
+        command += " overload"
+    try:
+        return device.configure(command)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not unconfigure NAT interface rule. Error:\n{e}"
+        )
+
 def configure_nat_pool(device, pool_name, pool_start_ip=None, pool_end_ip=None, network_mask=None,
         prefix_length=None, pool_type=None, start_ip_address=None, end_ip_address=None):
     """ Configure NAT pool
@@ -195,6 +228,26 @@ def unconfigure_nat_pool(
     except SubCommandFailure as e:
         log.error(e)
         raise SubCommandFailure("Could not UnConfigure NAT pool")
+
+def unconfigure_nat_pool_by_name(device, pool_name):
+    """Remove a NAT pool by name when the pool range is not available.
+
+    Args:
+        device ('obj'): Device to use.
+        pool_name ('str'): Name of the NAT pool.
+
+    Returns:
+        Console output.
+
+    Raises:
+        SubCommandFailure: NAT pool could not be removed.
+    """
+    try:
+        return device.configure(f"no ip nat pool {pool_name}")
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not unconfigure NAT pool {pool_name}. Error:\n{e}"
+        )
     
 def configure_static_nat_route_map_rule(
     device, 
@@ -470,28 +523,34 @@ def configure_standard_access_list(
     acl_number,
     permission,
     source_ip,
-     wild_mask= None    
+    wild_mask=None,
+    log_option=None,
 ):
-    """ Configure standard access-list
-        Args:
-            device ('obj'): device to use
-            acl_number ('str'): Acl number
-            permission ('str'): (permit | deny)
-            source_ip ('str'): Source ip
-             wild_mask ('str',optional): Wild mask
-        Returns:
-            None
-        Raises:
-            SubCommandFailure: standard access-list not configured
+    """Configure a standard IPv4 access-list entry.
+
+    Args:
+        device (obj): Device on which to configure the access list.
+        acl_number (str): Number or name of the standard access list.
+        permission (str): Entry action, either ``permit`` or ``deny``.
+        source_ip (str): Source IPv4 address or ``any``.
+        wild_mask (str, optional): Source wildcard mask. Defaults to None.
+        log_option (str, optional): Logging suffix such as ``log`` or
+            ``log-input``. Defaults to None.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If the access-list entry cannot be configured.
     """
+    command = f"access-list {acl_number} {permission} {source_ip}"
     if wild_mask:
-        cmd = ["access-list {} {} {} {}".format(
-              acl_number,permission,source_ip,wild_mask)]
-    else:
-        cmd = ["access-list {} {} {}".format(acl_number,permission,source_ip)]
+        command += f" {wild_mask}"
+    if log_option:
+        command += f" {log_option}"
 
     try:
-        device.configure(cmd)
+        device.configure([command])
     except SubCommandFailure as e:
         log.error(e)
         raise SubCommandFailure("Could not Configure standard access-list")
@@ -1010,6 +1069,51 @@ def unconfigure_dynamic_nat_outside_rule(
     except SubCommandFailure as e:
         log.error(e)
         raise SubCommandFailure("Could not UnConfigure dynamic NAT outside rule")
+
+def configure_dynamic_nat_outside_pool_rule(device, acl_name, pool_name):
+    """Configure an outside-source NAT ACL-to-pool rule without add-route.
+
+    Args:
+        device ('obj'): Device to use.
+        acl_name ('str'): Access-list name or number.
+        pool_name ('str'): NAT pool name.
+
+    Returns:
+        Console output.
+
+    Raises:
+        SubCommandFailure: Outside-source NAT rule could not be configured.
+    """
+    command = f"ip nat outside source list {acl_name} pool {pool_name}"
+    try:
+        return device.configure(command)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not configure dynamic NAT outside pool rule. Error:\n{e}"
+        )
+
+
+def unconfigure_dynamic_nat_outside_pool_rule(device, acl_name, pool_name):
+    """Remove an outside-source NAT ACL-to-pool rule without add-route.
+
+    Args:
+        device ('obj'): Device to use.
+        acl_name ('str'): Access-list name or number.
+        pool_name ('str'): NAT pool name.
+
+    Returns:
+        Console output.
+
+    Raises:
+        SubCommandFailure: Outside-source NAT rule could not be removed.
+    """
+    command = f"no ip nat outside source list {acl_name} pool {pool_name}"
+    try:
+        return device.configure(command)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Could not unconfigure dynamic NAT outside pool rule. Error:\n{e}"
+        )
         
 def configure_disable_nat_scale(device, nat_aot=True, nat_scale=True):
 
@@ -2238,3 +2342,59 @@ def unconfigure_ip_nat_switchover_http(device):
             "Could not UnConfigure  IP Nat switchover http. Error:\n{error}".format(error=e)
         )
     return out
+
+
+def configure_static_nat_interface_rule(
+        device, inside_local_ip, interface, vrf=None, extendable=False):
+    """Configure a static inside NAT mapping to an interface address.
+
+    Args:
+        device (obj): Device to configure.
+        inside_local_ip (str): Inside local IPv4 address.
+        interface (str): Interface providing the inside global address.
+        vrf (str, optional): VRF name. Defaults to None.
+        extendable (bool, optional): Add the ``extendable`` keyword. Defaults to False.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If configuration fails.
+    """
+    cmd = f"ip nat inside source static {inside_local_ip} interface {interface}"
+    if vrf:
+        cmd += f" vrf {vrf}"
+    if extendable:
+        cmd += " extendable"
+    try:
+        device.configure(cmd)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(f"Could not configure static NAT interface rule. Error:\n{e}")
+
+
+def unconfigure_static_nat_interface_rule(
+        device, inside_local_ip, interface, vrf=None, extendable=False):
+    """Remove a static inside NAT mapping to an interface address.
+
+    Args:
+        device (obj): Device to configure.
+        inside_local_ip (str): Inside local IPv4 address.
+        interface (str): Interface providing the inside global address.
+        vrf (str, optional): VRF name. Defaults to None.
+        extendable (bool, optional): Include the ``extendable`` keyword. Defaults to False.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If configuration fails.
+    """
+    cmd = f"no ip nat inside source static {inside_local_ip} interface {interface}"
+    if vrf:
+        cmd += f" vrf {vrf}"
+    if extendable:
+        cmd += " extendable"
+    try:
+        device.configure(cmd)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(f"Could not unconfigure static NAT interface rule. Error:\n{e}")

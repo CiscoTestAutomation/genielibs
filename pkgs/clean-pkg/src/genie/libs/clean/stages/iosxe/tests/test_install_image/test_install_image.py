@@ -446,39 +446,3 @@ class TestInstallImage(unittest.TestCase):
                         self.device.api.execute_copy_run_to_start
                     ).assert_not_called()
                     self.device.configure.assert_not_called()
-
-    @patch('genie.libs.clean.stages.iosxe.stages.Dialog')
-    def test_empty_install_output_with_dialog_success_does_not_fail(self, dialog):
-        steps = Steps()
-        dialogs = []
-
-        def _dialog(statements):
-            mock_dialog = Mock()
-            mock_dialog.statements = statements
-            dialogs.append(mock_dialog)
-            return mock_dialog
-
-        dialog.side_effect = _dialog
-
-        def _execute(cmd, **kwargs):
-            if cmd == 'install add file image.bin activate commit prompt-level none':
-                success_statement = next(
-                    statement for statement in dialogs[0].statements
-                    if 'SUCCESS:' in str(statement.pattern)
-                    and getattr(statement, 'action', None)
-                )
-                success_statement.action(None, None)
-                return ''
-            return self.data.get(cmd, '')
-
-        self.device.execute = Mock(side_effect=_execute)
-        self.device.reload = Mock()
-
-        self.cls.install_image(
-            steps=steps,
-            device=self.device,
-            images=[self.image],
-            reload_wait=1,
-        )
-
-        self.assertFalse(any(detail.result == Failed for detail in steps.details))

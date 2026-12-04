@@ -46,6 +46,56 @@ def unconfig_disable_ipv6_routing(device):
         raise SubCommandFailure("Could not unconfigure ipv6 unicast routing")
 
 
+def configure_ipv6_neighbor(device, ipv6_address, interface, mac_address):
+    """Configure a static IPv6 neighbor on an interface.
+
+    Args:
+        device (obj): Device on which to configure the neighbor.
+        ipv6_address (str): IPv6 address of the neighbor.
+        interface (str): Local interface used to reach the neighbor.
+        mac_address (str): Layer 2 address associated with the neighbor.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If the configuration fails.
+    """
+    command = f"ipv6 neighbor {ipv6_address} {interface} {mac_address}"
+    try:
+        device.configure(command)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to configure IPv6 neighbor {ipv6_address} on {interface}. "
+            f"Error:\n{e}"
+        ) from e
+
+
+def unconfigure_ipv6_neighbor(device, ipv6_address, interface, mac_address):
+    """Remove a static IPv6 neighbor from an interface.
+
+    Args:
+        device (obj): Device from which to remove the neighbor.
+        ipv6_address (str): IPv6 address of the neighbor.
+        interface (str): Local interface used to reach the neighbor.
+        mac_address (str): Layer 2 address associated with the neighbor.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If the configuration removal fails.
+    """
+    command = f"no ipv6 neighbor {ipv6_address} {interface} {mac_address}"
+    try:
+        device.configure(command)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to remove IPv6 neighbor {ipv6_address} on {interface}. "
+            f"Error:\n{e}"
+        ) from e
+
+
 def configure_ipv6_dhcp_pool_preifx_delegation_pool(device, pool_name, prefix_pool_name, start_lifetime=False,
                                                     end_lifetime=None):
     """ configure ipv6 dhcp pool prefix delegation pool

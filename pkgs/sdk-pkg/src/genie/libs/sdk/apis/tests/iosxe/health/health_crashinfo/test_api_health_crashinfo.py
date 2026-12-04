@@ -38,7 +38,10 @@ class TestHealthCrashinfoPass(unittest.TestCase):
         device = _make_device()
         filename = 'ott-c9300-01_crashinfo_1_RP_00_00_20260424-120000-UTC'
         device.parse = MagicMock(return_value=_parsed_with_files(filename))
-        device.api.copy_from_device = MagicMock()
+        device.api.copy_from_device = MagicMock(return_value={
+            'status': 'success',
+            'verified': True,
+        })
         device.execute = MagicMock()
 
         result = health_crashinfo(device, delete_files=True)
@@ -46,6 +49,9 @@ class TestHealthCrashinfoPass(unittest.TestCase):
         self.assertEqual(result['health_data']['num_of_crashfiles'], 1)
         self.assertIn(filename, result['health_data']['crashfiles'][0]['filename'])
         device.api.copy_from_device.assert_called_once()
+        copy_kwargs = device.api.copy_from_device.call_args[1]
+        self.assertTrue(copy_kwargs['return_result'])
+        self.assertTrue(copy_kwargs['verify_transfer'])
         device.execute.assert_called_once_with(
             f'delete /force crashinfo:{filename}')
 
@@ -285,7 +291,10 @@ class TestHealthCrashinfoBaselineExclusion(unittest.TestCase):
         # Device now has both old and new files
         device.parse = MagicMock(
             return_value=_parsed_with_files(old_file, new_file))
-        device.api.copy_from_device = MagicMock()
+        device.api.copy_from_device = MagicMock(return_value={
+            'status': 'success',
+            'verified': True,
+        })
         device.execute = MagicMock()
 
         result = health_crashinfo(device, delete_files=True)
@@ -296,10 +305,41 @@ class TestHealthCrashinfoBaselineExclusion(unittest.TestCase):
                       result['health_data']['crashfiles'][0]['filename'])
         # Only new file should be copied and deleted
         device.api.copy_from_device.assert_called_once()
+        copy_kwargs = device.api.copy_from_device.call_args[1]
+        self.assertTrue(copy_kwargs['return_result'])
+        self.assertTrue(copy_kwargs['verify_transfer'])
         device.execute.assert_called_once_with(
             f'delete /force crashinfo:{new_file}')
 
 
+class TestHealthCrashinfoIndeterminateCopy(unittest.TestCase):
+    """An ambiguous copy result must preserve the device source."""
+
+    @patch('genie.libs.sdk.apis.iosxe.health.health.os')
+    @patch('genie.libs.sdk.apis.iosxe.health.health.runtime')
+    def test_indeterminate_copy_is_not_deleted(self, mock_runtime, mock_os):
+        mock_runtime.health_data = {}
+        mock_runtime.synchro.dict.return_value = {}
+        mock_runtime.directory = '/tmp/runinfo'
+        mock_os.path.join.return_value = '/tmp/runinfo/crashinfo'
+        mock_os.makedirs = MagicMock()
+        mock_os.chmod = MagicMock()
+
+        device = _make_device()
+        filename = 'router_crashinfo_20260424-120000-UTC'
+        device.parse = MagicMock(return_value=_parsed_with_files(filename))
+        device.api.copy_from_device = MagicMock(return_value={
+            'status': 'indeterminate',
+            'verified': False,
+        })
+        device.execute = MagicMock()
+
+        result = health_crashinfo(device, delete_files=True)
+
+        self.assertEqual(result['health_data']['num_of_crashfiles'], 1)
+        device.api.copy_from_device.assert_called_once()
+        device.execute.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()
-

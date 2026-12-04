@@ -2,7 +2,9 @@
 import logging
 from collections.abc import Mapping
 from contextlib import contextmanager
+from ipaddress import ip_address
 import re
+import shlex
 import time
 
 from genie.utils.timeout import Timeout
@@ -12,6 +14,31 @@ from unicon.core.errors import ConnectionError
 
 
 log = logging.getLogger(__name__)
+
+SOCAT_PROTOCOLS = ('TCP4', 'TCP6', 'UDP4', 'UDP6')
+# An optional trailing dot marks an absolute DNS name, e.g. 'fileserver.example.com.'
+# Underscores are accepted because /etc/hosts and lab DNS names may contain them.
+# Patterns are used with fullmatch(), so a trailing newline is never accepted.
+_SOCAT_HOSTNAME_RE = re.compile(
+    r'(?=.{1,253}\.?\Z)[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?'
+    r'(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9_])?)*\.?')
+# IPv6 zone IDs are interface names or numeric indexes.
+_SOCAT_SCOPE_ID_RE = re.compile(r'[A-Za-z0-9_.-]{1,64}')
+
+
+def _validate_system_ready_timing(max_time, check_interval):
+    """Normalize positive integer readiness timings, or raise ValueError."""
+    try:
+        if any(isinstance(value, bool) or not isinstance(value, (int, str))
+               for value in (max_time, check_interval)):
+            raise ValueError
+        max_time = int(max_time)
+        check_interval = int(check_interval)
+        if max_time <= 0 or check_interval <= 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValueError("System ready timeout and interval must be positive integers") from None
+    return max_time, check_interval
 
 
 def _request_system_shell_recovery_timeout(timeout):
@@ -272,3 +299,112 @@ def _is_syslog_line(line):
         if re.search(r'%[A-Z_]+-\d+-[A-Z_]+:', line):
             return True
     return False
+
+
+def get_socat_relay_args(remote_ip, remote_port, protocol='TCP4'):
+    """Validate a socat relay target and build its socat address arguments.
+
+    The result is interpolated into proxy shell commands, so every part is
+    validated here before any command runs.
+
+    Args:
+        remote_ip (str): Relay target IPv4/IPv6 address or hostname. IPv6 zone
+            IDs are accepted, e.g. 'fe80::1%eth0'.
+        remote_port (int or str): Relay target port, 1-65535. Strings must be
+            plain decimal; bools and floats are rejected.
+        protocol (str): One of TCP4, TCP6, UDP4, UDP6, any case
+            (default: TCP4).
+
+    Returns:
+        str: socat address arguments, e.g.
+            'TCP4-LISTEN:0,reuseaddr,fork TCP4:10.1.1.1:80'. IPv6 targets are
+            bracketed.
+
+    Raises:
+        ValueError: if protocol, remote_ip or remote_port is invalid.
+    """
+    protocol = str(protocol).upper()
+    if protocol not in SOCAT_PROTOCOLS:
+        raise ValueError(f'Unsupported socat protocol: {protocol!r}')
+
+    try:
+        address = ip_address(str(remote_ip))
+    except ValueError:
+        host = str(remote_ip)
+        if not _SOCAT_HOSTNAME_RE.fullmatch(host):
+            raise ValueError(f'Invalid remote address: {remote_ip!r}') from None
+    else:
+        scope_id = getattr(address, 'scope_id', None)
+        if scope_id is not None and not _SOCAT_SCOPE_ID_RE.fullmatch(scope_id):
+            raise ValueError(f'Invalid remote address: {remote_ip!r}')
+        host = f'[{address}]' if address.version == 6 else str(address)
+
+    # ints are checked by value: str() of an int subclass (e.g. IntEnum) may
+    # not be its digits.
+    if (isinstance(remote_port, bool)
+            or not ((isinstance(remote_port, int) and remote_port > 0)
+                    or (isinstance(remote_port, str)
+                        and re.fullmatch(r'[1-9][0-9]*', remote_port)))
+            or int(remote_port) > 65535):
+        raise ValueError(f'Invalid remote port: {remote_port!r}')
+
+    return (f'{protocol}-LISTEN:0,reuseaddr,fork '
+            f'{protocol}:{host}:{int(remote_port)}')
+
+
+def get_socat_relay_owner_check(pid, socat_args):
+    """Build a shell test that is true only while a PID runs exactly this relay.
+
+    Used before killing a relay so that a PID reused by another process after
+    the relay exited is never killed. The process command line is compared
+    with the expected 'socat <socat_args>' read from /proc/<pid>/cmdline.
+    stderr is redirected before the input, so a PID that has exited makes the
+    test false quietly.
+
+    Args:
+        pid (int or str): Positive int or decimal string PID, or the shell
+            variable reference '$p' when the PID is only known inside the
+            shell command.
+        socat_args (str): Arguments returned by get_socat_relay_args.
+
+    Returns:
+        str: Shell test expression, e.g. '[ "$(tr ...)" = 'socat ...' ]'.
+
+    Raises:
+        ValueError: if pid is not a positive integer or '$p'.
+    """
+    if pid != '$p':
+        if (isinstance(pid, bool)
+                or not ((isinstance(pid, int) and pid > 0)
+                        or (isinstance(pid, str)
+                            and re.fullmatch(r'[1-9][0-9]*', pid)))):
+            raise ValueError(f'Invalid PID: {pid!r}')
+        pid = int(pid)
+    expected = shlex.quote(f'socat {socat_args} ')
+    return (f"[ \"$(tr '\\0' ' ' 2>/dev/null <\"/proc/{pid}/cmdline\")\" = "
+            f"{expected} ]")
+
+
+def stop_proxy_relay(proxy_device, relay):
+    """Stop a socat relay on a proxy, logging instead of raising on failure.
+
+    Teardown must not hide the result of the transfer the relay served, so
+    errors are logged as warnings.
+
+    Args:
+        proxy_device (obj): Proxy device the relay runs on.
+        relay (dict or None): 'socat_pid' plus the 'remote_ip', 'remote_port'
+            and 'protocol' the relay was started with. The target lets
+            stop_socat_relay skip a PID reused by another process. Nothing is
+            done when None.
+
+    Returns:
+        None
+    """
+    if not relay:
+        return
+    try:
+        proxy_device.api.stop_socat_relay(**relay)
+    except Exception:
+        log.warning('Failed to stop proxy relay %s', relay.get('socat_pid'),
+                    exc_info=True)

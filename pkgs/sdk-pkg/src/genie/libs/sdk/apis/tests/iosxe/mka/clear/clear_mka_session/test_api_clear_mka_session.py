@@ -1,34 +1,16 @@
-import unittest
-from pyats.topology import loader
+from unittest import TestCase
+from unittest.mock import Mock
+
 from genie.libs.sdk.apis.iosxe.mka.clear import clear_mka_session
 
 
-class TestClearMkaSession(unittest.TestCase):
-
-    @classmethod
-    def setUpClass(self):
-        testbed = """
-        devices:
-          FUGAZI:
-            connections:
-              defaults:
-                class: unicon.Unicon
-              a:
-                command: mock_device_cli --os iosxe --mock_data_dir mock_data --state connect
-                protocol: unknown
-            os: iosxe
-            platform: iosxe
-            type: iosxe
-        """
-        self.testbed = loader.load(testbed)
-        self.device = self.testbed.devices['FUGAZI']
-        self.device.connect(
-            learn_hostname=True,
-            init_config_commands=[],
-            init_exec_commands=[]
-        )
+class TestClearMkaSession(TestCase):
 
     def test_clear_mka_session(self):
-        result = clear_mka_session(self.device, 30)
-        expected_output = None
-        self.assertEqual(result, expected_output)
+        device = Mock()
+        result = clear_mka_session(device, 30)
+
+        self.assertIsNone(result)
+        device.execute.assert_called_once_with(
+            'clear mka sessions', timeout=30
+        )

@@ -5,26 +5,19 @@
 # python
 import re
 import ast
-import yaml
 import json
-import importlib
+from importlib.machinery import PathFinder
 import logging
-import functools
+import sys
 
 # pyats
 from pyats.easypy import runtime
 from pyats.easypy.plugins.bases import BasePlugin
-from pyats.aetest.processors.decorator import ProcessorDecorator
 from pyats.configuration import configuration as cfg
 from pyats.utils import parser as argparse
-from pyats.utils.yaml.dumper import OrderedSafeDumper
+from genie.libs.health.processors import build_health_processors
 
 # genie
-from genie import testbed
-from genie.utils import Dq
-from genie.harness.datafile.loader import TriggerdatafileLoader
-from genie.libs.health import health_yamls
-
 logger = logging.getLogger(__name__)
 
 MESSAGE_URL = 'https://api.ciscospark.com/v1/messages'
@@ -48,11 +41,101 @@ Stop Time     : {stoptime}
 ```
 """
 
-try:
-    from genie.libs.cisco.telemetry import add_health_usage_data
-    INTERNAL = True
-except:
-    INTERNAL = False
+# Discover optional telemetry without importing its package or implementation.
+# Walking specs with PathFinder avoids importlib.util.find_spec importing parent
+# packages such as genie.libs.cisco as a side effect.
+def _find_telemetry_spec():
+    module_name = 'genie.libs.cisco.telemetry'
+    search_path = sys.path
+    parts = []
+
+    for part in module_name.split('.'):
+        parts.append(part)
+        qualified_name = '.'.join(parts)
+        loaded_module = sys.modules.get(qualified_name)
+        if loaded_module is not None:
+            if qualified_name == module_name:
+                if callable(getattr(loaded_module, 'add_health_usage_data', None)):
+                    return getattr(loaded_module, '__spec__', None) or loaded_module
+                return None
+            search_path = getattr(loaded_module, '__path__', None)
+            if search_path is None:
+                return None
+            continue
+
+        spec = PathFinder.find_spec(qualified_name, search_path)
+        if spec is None:
+            return None
+        if qualified_name == module_name:
+            return spec
+        search_path = spec.submodule_search_locations
+        if search_path is None:
+            return None
+
+    return None
+
+
+def _telemetry_is_available():
+    try:
+        return _find_telemetry_spec() is not None
+    except Exception:
+        # A broken/custom path entry must not make this optional dependency
+        # prevent the health plugin from importing.
+        return False
+
+
+# Preserve the historical availability flag while deferring telemetry code.
+INTERNAL = _telemetry_is_available()
+_health_telemetry_import_attempted = False
+_health_telemetry_helper = None
+
+
+def _load_health_telemetry():
+    global INTERNAL, _health_telemetry_import_attempted
+    global _health_telemetry_helper
+
+    # Retain compatibility with callers/tests that replace the public helper.
+    if add_health_usage_data is not _lazy_add_health_usage_data:
+        if callable(add_health_usage_data):
+            INTERNAL = True
+            return add_health_usage_data
+    if _health_telemetry_import_attempted:
+        return _health_telemetry_helper
+
+    _health_telemetry_import_attempted = True
+    try:
+        from genie.libs.cisco.telemetry import add_health_usage_data as telemetry
+    except Exception:
+        # Telemetry is optional; match the original broad import-failure
+        # containment and disable the availability flag if loading fails.
+        INTERNAL = False
+        _health_telemetry_helper = None
+    else:
+        INTERNAL = True
+        _health_telemetry_helper = telemetry
+    return _health_telemetry_helper
+
+
+def _lazy_add_health_usage_data(*args, **kwargs):
+    telemetry = _load_health_telemetry()
+    if telemetry is not None:
+        return telemetry(*args, **kwargs)
+
+
+# Keep the public callable available for existing ``if INTERNAL`` consumers;
+# it loads the optional implementation only when called.
+add_health_usage_data = _lazy_add_health_usage_data
+
+
+def _load_runtime_dependencies():
+    import yaml
+    from genie import testbed
+    from genie.utils import Dq
+    from genie.harness.datafile.loader import TriggerdatafileLoader
+    from pyats.utils.yaml.dumper import OrderedSafeDumper
+    from genie.libs.health import health_yamls
+    return (yaml, testbed, Dq, TriggerdatafileLoader,
+            OrderedSafeDumper, health_yamls)
 
 
 class HealthCheckPlugin(BasePlugin):
@@ -295,6 +378,11 @@ class HealthCheckPlugin(BasePlugin):
             else:
                 return
 
+        # These modules pull in most of the Genie harness and health stack.
+        # Import only after confirming this task will run health processing.
+        (yaml, testbed, Dq, TriggerdatafileLoader,
+         OrderedSafeDumper, health_yamls) = _load_runtime_dependencies()
+
         logger.info('Pre-Task %s: pyATS Health' % task.taskid)
 
         # load health configuration
@@ -518,16 +606,6 @@ class HealthCheckPlugin(BasePlugin):
                 "Couldn't find 'pyats_health_processors' section in health.yaml."
             )
 
-        # get class name of testcase in health yaml
-        pkg_name = source.get('pkg', '')
-        class_name = source.get('class', '')
-        class_path_list = '.'.join([pkg_name, class_name]).split('.')
-        module = importlib.import_module('.'.join(class_path_list[:-1]))
-        class_ = getattr(module, class_path_list[-1])
-        # instantiate Health class which inherited from Blitz class
-        # `health_dispacher` function from Health class will be used as processor
-        health = class_()
-
         # get section names for pyATS Health processors
         section_names = Dq(health_loaded).get_values('test_sections')
         if not section_names:
@@ -536,6 +614,7 @@ class HealthCheckPlugin(BasePlugin):
         processors = task.kwargs.setdefault('processors', {})
 
         # Try to add health section usage to telemetry data 
+        _load_health_telemetry()
         if INTERNAL:
             try:
                 add_health_usage_data(section_names)
@@ -543,28 +622,9 @@ class HealthCheckPlugin(BasePlugin):
                 logger.debug("Encountered an unexpected error while adding "
                              "health telemetry data: %s" % e)
 
-        # loop by health items (sections)
-        for section in section_names:
-            for section_name, section_data in section.items():
-                # add processors to pyATS
-                processor_decorator = ProcessorDecorator()
-                processor_method = processor_decorator.context(
-                    func=health.health_dispatcher,
-                    name='pyATS Health Check {section_name}'.format(
-                        section_name=section_name))
-                processor = functools.partial(
-                    processor_method,
-                    # enable processor report
-                    report=True,
-                    # params for health dispatcher
-                    parameters={
-                        'reconnect': reconnect,
-                        'health_settings': health_settings,
-                        'name': section_name,
-                        'data': section_data,
-                        'suppress_logs': True, # To supress processor logs.
-                    })
-                processors.setdefault('context', []).append(processor)
+        processors.setdefault('context', []).extend(
+            build_health_processors(source, section_names, health_settings,
+                                    reconnect))
 
         # save `pyats_health.yaml` to runtime.directory for archive
         with open(

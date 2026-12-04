@@ -732,7 +732,17 @@ def _free_up_disk_space_with_strategy(device, destination, required_size, skip_d
 
     # Capture the directory output once.  Candidate selection and the initial
     # space calculation must use the same snapshot.
-    directory_output = dir_output if dir_output is not None else device.execute(f'dir {destination}')
+    directory_output = dir_output
+    if directory_output is None:
+        try:
+            directory_output = device.execute(f'dir {destination}')
+        except Exception as error:
+            # Without a listing, cleanup cannot safely select files to delete.
+            log.error(
+                'Unable to read directory listing for %s (%s). '
+                'Skipping file cleanup.',
+                destination, type(error).__name__)
+            return False
 
     try:
         available_space = device.api.get_available_space(directory=destination, output=directory_output)
@@ -871,7 +881,7 @@ def _free_up_disk_space_for_roles(device, destination, required_size,
     min_free_space_percent=None, dir_output=None,
     allow_deletion_failure=False, recursive=False,
     cleanup_strategy=_GENERIC_DISK_CLEANUP_STRATEGY):
-    """Run the selected cleanup strategy on each device role."""
+    """Require sufficient space on both roles when the device can swap roles."""
     free_up_result = _free_up_disk_space_with_strategy(
         device=device,
         destination=destination,
@@ -886,12 +896,13 @@ def _free_up_disk_space_for_roles(device, destination, required_size,
         cleanup_strategy=cleanup_strategy,
     )
 
-    if not hasattr(device, 'swap_roles'):
+    # Peer cleanup cannot make the operation succeed if the first check failed.
+    if not free_up_result or not hasattr(device, 'swap_roles'):
         return free_up_result
 
     device.swap_roles()
     try:
-        free_up_result_other = _free_up_disk_space_with_strategy(
+        return _free_up_disk_space_with_strategy(
             device=device,
             destination=destination,
             required_size=required_size,
@@ -899,14 +910,15 @@ def _free_up_disk_space_for_roles(device, destination, required_size,
             protected_files=protected_files,
             compact=compact,
             min_free_space_percent=min_free_space_percent,
-            dir_output=dir_output,
+            # The cached listing belongs to the console selected before the swap.
+            dir_output=None,
             allow_deletion_failure=allow_deletion_failure,
             recursive=recursive,
             cleanup_strategy=cleanup_strategy,
         )
     finally:
+        # Leave follow-up commands on the caller's original console.
         device.swap_roles()
-    return free_up_result or free_up_result_other
 
 
 @functools.wraps(_free_up_disk_space)

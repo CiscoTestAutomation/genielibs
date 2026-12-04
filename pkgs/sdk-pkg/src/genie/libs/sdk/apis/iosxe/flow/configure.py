@@ -430,28 +430,37 @@ def unconfigure_fnf_monitor_datalink_interface(device, interface, monitor_name, 
         )
 
 
-def configure_flow_monitor_cache_entry(device, monitor_name, record_name,
-                        timeout, cache_entries=None, exporter_name=None):
+def configure_flow_monitor_cache_entry(
+    device, monitor_name, record_name, timeout=None, cache_entries=None,
+    exporter_name=None, active_timeout=None
+):
     """ Config Flow Monitor with cache entry on Device
         Args:
             device (`obj`): Device object
             monitor_name (`str`): Flow Monitor name
             record_name (`str`): Flow record name
-            timeout ('int'): Timeout
+            timeout ('int', optional): Inactive timeout; also the active timeout when active_timeout is omitted.
+                Omit timeout to configure only active_timeout without changing the inactive timer.
             cache_entries ('int', optional): Number of cache entries
             exporter_name ('str', optional): Flow exporter name
+            active_timeout ('int', optional): Independent active timeout. Defaults to timeout.
         Return:
             None
 
         Raise:
+            ValueError: Neither timeout nor active_timeout is supplied
             SubCommandFailure: Failed configuring flow monitor with cache entry
     """
-    cmd = [
-        f"flow monitor {monitor_name}",
-        f"cache timeout inactive {timeout}",
-        f"cache timeout active {timeout}",
+    if timeout is None and active_timeout is None:
+        raise ValueError('timeout or active_timeout is required')
+
+    cmd = [f"flow monitor {monitor_name}"]
+    if timeout is not None:
+        cmd.append(f"cache timeout inactive {timeout}")
+    cmd.extend([
+        f"cache timeout active {timeout if active_timeout is None else active_timeout}",
         f"record {record_name}",
-    ]
+    ])
     if cache_entries:
         cmd.append(f"cache entries {cache_entries}")
     if exporter_name:

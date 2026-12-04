@@ -73,7 +73,7 @@ def configure_dot1x_cred_profile(device, profile_name, user_name, passwd, passwd
 
 def configure_dot1x_cred_profile_secure(device, profile_name, user_name, passwd,
                                         master_key=None, old_key=None,
-                                        algorithm_type='type6'):
+                                        algorithm_type='type6', passwd_type=None):
     """Configure dot1x credential profile with Type 6 (AES) or Type 9 (scrypt).
 
     Type 6 (AES):
@@ -97,6 +97,10 @@ def configure_dot1x_cred_profile_secure(device, profile_name, user_name, passwd,
                                            Default None.
         algorithm_type  ('str', optional): 'type6' for AES or 'type9' for scrypt.
                                            Default 'type6'.
+        passwd_type     ('str', optional): Password type for Type 6 credentials
+                                           (HIDDEN, UNENCRYPTED, or ENCRYPTED),
+                                           matching configure_dot1x_cred_profile.
+                                           Default None. Ignored for Type 9.
     Returns:
         None
     Raises:
@@ -117,10 +121,19 @@ def configure_dot1x_cred_profile_secure(device, profile_name, user_name, passwd,
             )
         configure_enable_aes_encryption(device, master_key, old_key)
 
+        if passwd_type == 'HIDDEN':
+            password = 'password 7 {}'.format(passwd)
+        elif passwd_type == 'UNENCRYPTED':
+            password = 'password 0 {}'.format(passwd)
+        elif passwd_type == 'ENCRYPTED':
+            password = 'password 6 {}'.format(passwd)
+        else:
+            password = 'password {}'.format(passwd)
+
         cmd = [
             'dot1x credentials {}'.format(profile_name),
             'username {}'.format(user_name),
-            'password {}'.format(passwd)
+            password
         ]
 
     elif algorithm_type == 'type9':

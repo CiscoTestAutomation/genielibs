@@ -36,7 +36,7 @@ class FileUtils(FileUtilsDeviceBase):
         else:
             raise NotImplementedError('Only SFTP and SCP protocols are currently supported for APIC')
 
-        super().copyfile(source=source, destination=destination,
+        return super().copyfile(source=source, destination=destination,
             timeout_seconds=timeout_seconds, cmd=cmd, used_server=used_server,
             *args, **kwargs)
 

@@ -101,6 +101,60 @@ def clear_crypto_sa_counters(device):
         )
 
 
+def clear_crypto_isakmp_performance(device):
+    """Clear the legacy ISAKMP performance counters.
+
+    Args:
+        device (obj): Device object.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If the counters cannot be cleared.
+    """
+    try:
+        device.execute("clear crypto isakmp performance")
+    except SubCommandFailure as e:
+        raise SubCommandFailure(f"Could not clear ISAKMP performance counters: {e}")
+
+
+def clear_crypto_ikev2_performance(device):
+    """Clear the IKEv2 performance counters.
+
+    Args:
+        device (obj): Device object.
+
+    Returns:
+        None.
+
+    Raises:
+        SubCommandFailure: If the counters cannot be cleared.
+    """
+    try:
+        device.execute("clear crypto ikev2 performance")
+    except SubCommandFailure as e:
+        raise SubCommandFailure(f"Could not clear IKEv2 performance counters: {e}")
+
+
+def clear_platform_software_ipsec_fp_active_inventory(device):
+    """Run the IOS-XE FP IPsec inventory clear-and-display operation.
+
+    Args:
+        device (obj): Device object.
+
+    Returns:
+        str: CLI output from the inventory operation.
+
+    Raises:
+        SubCommandFailure: If the command fails.
+    """
+    try:
+        return device.execute("show platform software ipsec fp active inventory cl")
+    except SubCommandFailure as e:
+        raise SubCommandFailure(f"Could not clear FP IPsec inventory counters: {e}")
+
+
 def configure_ipsec_transform_set(device,
                 transform_set_name,
                 transform_method,
@@ -1382,6 +1436,74 @@ def configure_crypto_mib_ipsec_flowmib_history_failure_size(device, size):
         device.configure(configs)
     except SubCommandFailure as e:
         raise SubCommandFailure(f"Failed to configure {cfg_cmd} on device {device.name}. Error: {e}")
+
+
+def unconfigure_crypto_mib_ipsec_flowmib_history(
+    device, tunnel_size=None, failure_size=None
+):
+    """Remove configured IPsec flow-MIB history size settings.
+
+    Args:
+        device (`obj`): Device object.
+        tunnel_size (`int`, optional): Configured tunnel history size.
+        failure_size (`int`, optional): Configured failure history size.
+
+    Raises:
+        ValueError: Neither setting was provided.
+        SubCommandFailure: Failed to remove the settings.
+    """
+    commands = []
+    if tunnel_size is not None:
+        commands.append(
+            f"no crypto mib ipsec flowmib history tunnel size {tunnel_size}"
+        )
+    if failure_size is not None:
+        commands.append(
+            f"no crypto mib ipsec flowmib history failure size {failure_size}"
+        )
+    if not commands:
+        raise ValueError("tunnel_size or failure_size must be provided")
+    try:
+        device.configure(commands)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to remove IPsec flow-MIB history settings: {e}"
+        )
+
+
+def configure_crypto_map_isakmp_profile(
+    device, tagname, sequence, profile_name=None, remove_profile=False
+):
+    """Associate or disassociate an ISAKMP profile with a crypto-map entry.
+
+    Args:
+        device (`obj`): Device object.
+        tagname (`str`): Crypto-map tag.
+        sequence (`int` or `str`): Crypto-map sequence number.
+        profile_name (`str`, optional): ISAKMP profile name to associate.
+        remove_profile (`bool`): Remove the profile association instead.
+
+    Raises:
+        ValueError: A profile name is required when associating.
+        SubCommandFailure: Failed to update the crypto-map entry.
+    """
+    if not profile_name:
+        raise ValueError("profile_name is required")
+    setting = (
+        f"no set isakmp-profile {profile_name}"
+        if remove_profile
+        else f"set isakmp-profile {profile_name}"
+    )
+    try:
+        device.configure([
+            f"crypto map {tagname} {sequence} ipsec-isakmp",
+            setting,
+            "exit",
+        ])
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to update ISAKMP profile on crypto map {tagname} {sequence}: {e}"
+        )
 
 
 def clear_crypto_cryptotype(device, cryptotype):

@@ -1,8 +1,12 @@
 
+import pathlib
 import re
 import socket
+import ssl
+import tempfile
 import unittest
 from ipaddress import IPv4Interface
+from pathlib import Path
 from textwrap import dedent
 from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock, Mock, call, patch, PropertyMock
@@ -10,19 +14,177 @@ from unittest.mock import ANY, MagicMock, Mock, call, patch, PropertyMock
 
 from ats.topology import Device
 from pyats.topology.credentials import Credentials
+from pyats.utils.secret_strings import SecretString
 from unittest import mock
 from unicon.core.errors import SubCommandFailure
+from genie.libs.filetransferutils.exceptions import TimeLimitExceededOnFileTransfer
 
 from genie.libs.clean.stages.tests.utils import create_test_device
 from genie.libs.sdk.apis.utils import (
     modify_filename, copy_from_device, copy_to_device, device_recovery_boot,
     configure_management_console, configure_peripheral_terminal_server,
-    time_to_int, slugify_filename, get_file_size_from_server,
+    time_to_int, slugify_filename, get_file_size_from_server, get_server_certificate_pem,
     get_interface_from_yaml, convert_server_to_linux_device, get_proxy,
     _management_session_uses_gateway, _infer_management_gateway_addresses,
-    question_mark_retrieve)
+    question_mark_retrieve, _copy_source_size, _verify_copy_result)
 from genie.libs.sdk.apis.utils import (
     _probe_tcp_host, probe_tcp_host, probe_tcp_hosts, probe_tcp_from_server)
+
+
+class TestLocalCopyProtocols(unittest.TestCase):
+
+    def _copy(self, direction, device, **kwargs):
+        if direction == 'to':
+            return copy_to_device(
+                device, remote_path='/tmp/test.txt', **kwargs)
+        return copy_from_device(
+            device, local_path='flash:test.txt', remote_path='/tmp/test.txt',
+            **kwargs)
+
+    def test_iosxe_local_https_certificate_endpoint_and_authentication(self):
+        for direction in ('to', 'from'):
+            for via_proxy in (False, True):
+                for explicit in (False, True):
+                    with self.subTest(direction=direction, proxy=via_proxy,
+                                      explicit=explicit), \
+                            patch('genie.libs.sdk.apis.utils.FileUtils') as utils, \
+                            patch('genie.libs.sdk.apis.utils.FileServer') as server, \
+                            patch('genie.libs.sdk.apis.utils._copy_endpoint') as resolve:
+                        device = SimpleNamespace(os='iosxe')
+                        proxy = MagicMock() if via_proxy else None
+                        if proxy:
+                            proxy.api.start_socat_relay.return_value = (9443, '1234')
+                        endpoint = {
+                            'local_ip': '2001:db8:1::10',
+                            'mgmt_src_ip': '2001:db8:2::20',
+                            'mgmt_interface': 'Management0',
+                            'proxy_device': proxy,
+                            'selection': None,
+                        }
+                        resolve.return_value = endpoint
+                        metadata = {
+                            'port': 8443, 'hostname': 'unique-transfer.example',
+                            'certificate': 'public certificate PEM',
+                            'credentials': {'https': {
+                                'username': 'generated-user',
+                                'password': SecretString.from_plaintext(
+                                    'generated-password')}},
+                        }
+                        server.return_value.__enter__.return_value.get.side_effect = metadata.get
+                        fu = utils.from_device.return_value
+                        fu.url_mapping = {}
+                        options = ({'protocol': 'https', 'username': 'caller',
+                                    'password': 'caller-password',
+                                    'http_auth': False} if explicit else {})
+
+                        result = self._copy(direction, device, **options)
+
+                        self.assertIs(result, fu.copyfile.return_value)
+                        server.assert_called_once_with(
+                            protocol='https', address=endpoint['local_ip'],
+                            path='/tmp' if direction == 'to' else pathlib.Path('/tmp'),
+                            custom={'http_auth': not explicit})
+                        utils.from_device.assert_any_call(
+                            device, protocol='https' if explicit else None)
+                        utils.from_device.assert_called_with(device, protocol='https')
+                        copy_kwargs = fu.copyfile.call_args.kwargs
+                        url = copy_kwargs['source' if direction == 'to' else 'destination']
+                        self.assertEqual(url, (
+                            'https://generated-user:generated-password@'
+                            'unique-transfer.example:{}/test.txt'.format(
+                                9443 if via_proxy else 8443)))
+                        self.assertEqual(fu.url_mapping, {
+                            'unique-transfer.example': endpoint['mgmt_src_ip']})
+                        self.assertEqual(fu.get_certificate_details(
+                            device, 'unique-transfer.example', 9443),
+                            ('public certificate PEM', 'unique-transfer.example'))
+                        self.assertEqual(copy_kwargs['username'],
+                                         'caller' if explicit else 'generated-user')
+                        self.assertEqual(copy_kwargs['password'],
+                                         'caller-password' if explicit else 'generated-password')
+                        self.assertEqual(copy_kwargs['protocol'], 'https')
+                        self.assertEqual(copy_kwargs['interface'], 'Management0')
+                        self.assertEqual(fu.validate_and_update_url(url), url)
+                        self.assertIsNone(fu.get_server(url))
+                        self.assertEqual(endpoint['mgmt_src_ip'], '2001:db8:2::20')
+                        if proxy:
+                            proxy.api.start_socat_relay.assert_called_once_with(
+                                remote_ip=endpoint['local_ip'], remote_port=8443,
+                                protocol='TCP6')
+                            proxy.api.stop_socat_relay.assert_called_once_with(
+                                socat_pid='1234', remote_ip=endpoint['local_ip'],
+                                remote_port=8443, protocol='TCP6')
+
+    def test_explicit_protocols_and_other_os_local_scp_default_are_unchanged(self):
+        for direction in ('to', 'from'):
+            for os_name, protocol in (('iosxe', 'http'), ('iosxe', 'scp'),
+                                      ('iosxr', None),
+                                      ('nxos', None), ('apic', None), ('linux', None)):
+                with self.subTest(direction=direction, os=os_name, protocol=protocol), \
+                        patch('genie.libs.sdk.apis.utils.FileUtils') as utils, \
+                        patch('genie.libs.sdk.apis.utils.FileServer') as server, \
+                        patch('genie.libs.sdk.apis.utils._copy_endpoint') as resolve:
+                    device = SimpleNamespace(os=os_name)
+                    resolve.return_value = {
+                        'local_ip': '192.0.2.10', 'mgmt_src_ip': '192.0.2.20',
+                        'mgmt_interface': 'Management0', 'proxy_device': None,
+                        'selection': None,
+                    }
+                    selected = protocol or 'scp'
+                    metadata = {'port': 8022, 'credentials': {
+                        selected: {'username': 'user', 'password': 'pass'}}}
+                    server.return_value.__enter__.return_value.get.side_effect = metadata.get
+
+                    options = {'protocol': protocol} if protocol is not None else {}
+                    self._copy(direction, device, **options)
+
+                    self.assertEqual(server.call_args.kwargs['protocol'], selected)
+                    utils.from_device.assert_called_with(device, protocol=selected)
+                    fu = utils.from_device.return_value
+                    copy_kwargs = fu.copyfile.call_args.kwargs
+                    self.assertEqual(
+                        copy_kwargs['source' if direction == 'to' else 'destination'],
+                        '{}://user:pass@192.0.2.20:8022/test.txt'.format(selected))
+                    self.assertNotIn('username', copy_kwargs)
+                    self.assertNotIn('password', copy_kwargs)
+                    fu.get_certificate_details.assert_not_called()
+
+    def test_non_iosxe_platform_wrappers_preserve_upstream_defaults(self):
+        from genie.libs.sdk.apis.apic import utils as apic
+        from genie.libs.sdk.apis.iosxr import utils as iosxr
+
+        for api, module, delegate, protocol in (
+                (iosxr.copy_to_device, iosxr, 'generic_copy_to_device', 'http'),
+                (apic.copy_to_device, apic, 'aci_copy_to_device', 'scp'),
+                (apic.copy_from_device, apic, 'aci_copy_from_device', 'http')):
+            for server in (None, 'configured'):
+                with self.subTest(api=api, server=server), \
+                        patch.object(module, delegate) as copy:
+                    result = api(MagicMock(), 'source', server=server)
+                    self.assertIs(result, copy.return_value)
+                    self.assertEqual(copy.call_args.kwargs['protocol'], protocol)
+                    self.assertEqual(copy.call_args.kwargs['server'], server)
+
+    def test_supplied_server_protocol_is_preserved_when_omitted(self):
+        for direction in ('to', 'from'):
+            for protocol in ('http', 'https', 'scp'):
+                with self.subTest(direction=direction, protocol=protocol), \
+                        patch('genie.libs.sdk.apis.utils.FileUtils') as utils, \
+                        patch('genie.libs.sdk.apis.utils.FileServer') as server:
+                    device = SimpleNamespace(os='iosxe')
+                    fu = utils.from_device.return_value
+                    fu.get_server_block.return_value = {'protocol': protocol}
+                    fu.get_hostname.return_value = 'configured.example'
+
+                    self._copy(direction, device, server='configured')
+
+                    utils.from_device.assert_any_call(device, protocol=None)
+                    utils.from_device.assert_called_with(device, protocol=protocol)
+                    copy_kwargs = fu.copyfile.call_args.kwargs
+                    self.assertEqual(
+                        copy_kwargs['source' if direction == 'to' else 'destination'],
+                        '{}://configured.example//tmp/test.txt'.format(protocol))
+                    server.assert_not_called()
 
 
 class TestUtilsApi(unittest.TestCase):
@@ -353,8 +515,38 @@ class TestUtilsApi(unittest.TestCase):
                                     server='111.111.111.111', limit=63)
         self.assertEqual(truncated, original)
 
+    @patch('genie.libs.sdk.apis.utils._copy_with_runtime_proxy_retry')
+    @patch('genie.libs.sdk.apis.utils.FileUtils.from_device')
+    def test_copy_errors_are_raised(self, from_device, retry):
+        self.device.hostname = 'router'
+        for api, arguments in (
+                (copy_to_device, {'remote_path': '/tmp/image.bin'}),
+                (copy_from_device, {'local_path': 'bootflash:image.bin'})):
+            for error in (TimeLimitExceededOnFileTransfer('Copy timed out after 3600 seconds'),
+                          SubCommandFailure('No space left on device password=do-not-log')):
+                with self.subTest(api=api.__name__, error=type(error).__name__):
+                    retry.side_effect = error
+                    with self.assertLogs('genie.libs.sdk.apis.utils', level='DEBUG') as logs:
+                        with self.assertRaises(type(error)) as caught:
+                            api(self.device, protocol='scp', timeout=3600, **arguments)
+                    self.assertIs(caught.exception, error)
+                    self.assertIn('timed out' if isinstance(error, TimeLimitExceededOnFileTransfer)
+                                  else type(error).__name__, '\n'.join(logs.output))
+                    self.assertIn('timeout 3600 seconds', '\n'.join(logs.output))
+                    self.assertNotIn('do-not-log', '\n'.join(logs.output))
+                    if api is copy_from_device and isinstance(error, TimeLimitExceededOnFileTransfer):
+                        with self.assertLogs('genie.libs.sdk.apis.utils', level='DEBUG') as logs:
+                            result = api(self.device, protocol='scp', timeout=3600,
+                                         return_result=True, **arguments)
+                        self.assertEqual(result['status'], 'failure')
+                        self.assertFalse(result['verified'])
+                        self.assertEqual(result['error'], str(error))
+                        self.assertIn(str(error), '\n'.join(logs.output))
+
     def test_copy_from_device(self):
         device = MagicMock()
+        device.device = device
+        device.state_machine.current_state = 'enable'
         device.hostname = 'router'
         device.os = 'iosxe'
         device.api = MagicMock()
@@ -365,9 +557,554 @@ class TestUtilsApi(unittest.TestCase):
         device.api.get_mgmt_ip_and_mgmt_src_ip_addresses = Mock(return_value=('127.0.0.1', ['127.0.0.1']))
         device.api.get_local_ip = Mock(return_value='127.0.0.1')
         device.api.convert_server_to_linux_device = Mock(return_value=None)
-        device.execute = Mock()
+        device.execute = Mock(return_value='')
         copy_from_device(device, local_path='flash:test.txt', protocol='http')
         assert re.search(r'copy flash:test.txt http://\w+:\w+@127.0.0.1:\d+/router_test.txt', str(device.execute.call_args))
+
+    @patch('genie.libs.sdk.apis.utils.get_file_size_from_server',
+           return_value=12)
+    @patch('genie.libs.sdk.apis.utils.FileUtils.from_device')
+    def test_copy_from_device_verified_result(self, from_device, get_size):
+        device = MagicMock()
+        file_utils = from_device.return_value
+        file_utils.get_server_block.return_value = {'protocol': 'ftp'}
+        file_utils.get_hostname.return_value = 'server.example.com'
+        file_utils.stat.return_value = {'size': '12'}
+        file_utils.copyfile.return_value = 'Copy complete.'
+
+        result = copy_from_device(
+            device,
+            local_path='flash:test.txt',
+            remote_path='/tmp/',
+            server='server',
+            return_result=True,
+            verify_transfer=True,
+        )
+
+        self.assertEqual(result['status'], 'success')
+        self.assertTrue(result['verified'])
+        self.assertEqual(result['source_size'], 12)
+        self.assertEqual(result['destination_size'], 12)
+        self.assertEqual(result['bytes_copied'], 12)
+        self.assertEqual(
+            result['verification_method'], 'source_destination_size')
+        self.assertEqual(
+            result['resolved_destination'],
+            'ftp://server.example.com//tmp/test.txt')
+        file_utils.copyfile.assert_called_once()
+        self.assertTrue(file_utils.copyfile.call_args[1]['return_result'])
+        get_size.assert_called_once()
+
+    @patch('genie.libs.sdk.apis.utils.get_file_size_from_server')
+    @patch('genie.libs.sdk.apis.utils.FileUtils.from_device')
+    def test_copy_from_device_verifies_using_device_reported_bytes(
+            self, from_device, get_size):
+        device = MagicMock()
+        file_utils = from_device.return_value
+        file_utils.get_server_block.return_value = {'protocol': 'ftp'}
+        file_utils.get_hostname.return_value = 'server.example.com'
+        file_utils.stat.return_value = {'size': '12'}
+        file_utils.copyfile.return_value = '12 bytes copied in 1.0 secs'
+
+        result = copy_from_device(
+            device,
+            local_path='flash:test.txt',
+            remote_path='/tmp/test.txt',
+            server='server',
+            return_result=True,
+            verify_transfer=True,
+        )
+
+        self.assertEqual(result['status'], 'success')
+        self.assertTrue(result['verified'])
+        self.assertEqual(result['bytes_copied'], 12)
+        self.assertEqual(result['source_size'], 12)
+        self.assertEqual(
+            result['verification_method'], 'device_reported_bytes')
+        get_size.assert_not_called()
+
+    @patch('genie.libs.sdk.apis.utils.get_file_size_from_server',
+           return_value=12)
+    @patch('genie.libs.sdk.apis.utils.FileUtils.from_device')
+    def test_copy_from_device_verifies_using_custom_server_port(
+            self, from_device, get_size):
+        device = MagicMock()
+        file_utils = from_device.return_value
+        file_utils.get_server_block.return_value = {'protocol': 'https'}
+        file_utils.get_hostname.return_value = 'server.example.com'
+        file_utils.stat.return_value = {'size': '12'}
+        file_utils.copyfile.return_value = 'Copy complete.'
+
+        result = copy_from_device(
+            device,
+            local_path='flash:test.txt',
+            remote_path='uploads/test.txt',
+            server='server',
+            protocol='https',
+            port=8443,
+            return_result=True,
+            verify_transfer=True,
+        )
+
+        self.assertEqual(result['status'], 'success')
+        self.assertTrue(result['verified'])
+        get_size.assert_called_once_with(
+            device=device,
+            server='server.example.com:8443',
+            path='uploads/test.txt',
+            protocol='https',
+            timeout=300,
+        )
+
+    @patch('genie.libs.sdk.apis.utils.get_file_size_from_server',
+           return_value=12)
+    @patch('genie.libs.sdk.apis.utils.FileUtils.from_device')
+    def test_copy_from_device_verifies_resolved_remote_destination(
+            self, from_device, get_size):
+        device = MagicMock()
+        file_utils = from_device.return_value
+        file_utils.get_server_block.return_value = {'protocol': 'https'}
+        file_utils.get_hostname.return_value = 'server.example.com'
+        file_utils.stat.return_value = {'size': '12'}
+        file_utils.copyfile.return_value = {
+            'status': 'indeterminate',
+            'verified': False,
+            'resolved_destination':
+                'https://server.example.com:8443/uploads/renamed.txt',
+            'output': 'Copy complete.',
+        }
+
+        result = copy_from_device(
+            device,
+            local_path='flash:test.txt',
+            remote_path='uploads/requested.txt',
+            server='server',
+            protocol='https',
+            port=8443,
+            return_result=True,
+            verify_transfer=True,
+        )
+
+        self.assertEqual(result['status'], 'success')
+        self.assertTrue(result['verified'])
+        get_size.assert_called_once_with(
+            device=device,
+            server='server.example.com:8443',
+            path='uploads/renamed.txt',
+            protocol='https',
+            timeout=300,
+        )
+
+    @patch('genie.libs.sdk.apis.utils.get_file_size_from_server',
+           return_value=12)
+    @patch('genie.libs.sdk.apis.utils.FileUtils.from_device')
+    def test_copy_from_device_verifies_absolute_resolved_remote_path(
+            self, from_device, get_size):
+        device = MagicMock()
+        file_utils = from_device.return_value
+        file_utils.get_server_block.return_value = {'protocol': 'http'}
+        file_utils.get_hostname.return_value = 'server.example.com'
+        file_utils.stat.return_value = {'size': '12'}
+        file_utils.copyfile.return_value = 'Copy complete.'
+
+        result = copy_from_device(
+            device,
+            local_path='flash:test.txt',
+            remote_path='/archive/core.gz',
+            server='server',
+            return_result=True,
+            verify_transfer=True,
+        )
+
+        self.assertEqual(result['status'], 'success')
+        self.assertTrue(result['verified'])
+        get_size.assert_called_once_with(
+            device=device,
+            server='server.example.com',
+            path='/archive/core.gz',
+            protocol='http',
+            timeout=300,
+        )
+
+    @patch('genie.libs.sdk.apis.utils.get_file_size_from_server',
+           return_value=12)
+    @patch('genie.libs.sdk.apis.utils.FileUtils.from_device')
+    def test_copy_from_device_does_not_verify_backend_failures(
+            self, from_device, get_size):
+        device = MagicMock()
+        file_utils = from_device.return_value
+        file_utils.get_server_block.return_value = {'protocol': 'ftp'}
+        file_utils.get_hostname.return_value = 'server.example.com'
+        file_utils.stat.return_value = {'size': '12'}
+
+        for copy_result in (False, None,
+                            {'status': 'failure', 'verified': False,
+                             'error': 'not copied'}):
+            with self.subTest(copy_result=copy_result):
+                file_utils.copyfile.return_value = copy_result
+                result = copy_from_device(
+                    device,
+                    local_path='flash:test.txt',
+                    remote_path='/uploads/test.txt',
+                    server='server',
+                    return_result=True,
+                    verify_transfer=True,
+                )
+
+                self.assertEqual(result['status'], 'failure')
+                self.assertFalse(result['verified'])
+                self.assertNotIn(
+                    'user:password@', result['requested_destination'])
+                self.assertNotIn(
+                    'user:password@', result['resolved_destination'])
+
+        file_utils.get_hostname.return_value = (
+            'user:password@server.example.com')
+        for copy_result in (False, None):
+            with self.subTest(credentialed_copy_result=copy_result):
+                file_utils.copyfile.return_value = copy_result
+                result = copy_from_device(
+                    device,
+                    local_path='flash:test.txt',
+                    remote_path='/uploads/test.txt',
+                    server='server',
+                    return_result=True,
+                    verify_transfer=True,
+                )
+
+                self.assertEqual(result['status'], 'failure')
+                self.assertFalse(result['verified'])
+                self.assertNotIn(
+                    'user:password@', result['requested_destination'])
+                self.assertNotIn(
+                    'user:password@', result['resolved_destination'])
+
+        get_size.assert_not_called()
+
+    @patch('genie.libs.sdk.apis.utils.pathlib.Path.is_dir', return_value=True)
+    @patch('genie.libs.sdk.apis.utils.FileUtils.from_device')
+    def test_copy_from_device_omitted_directory_flag_preserves_inference(
+            self, from_device, is_dir):
+        device = MagicMock()
+        file_utils = from_device.return_value
+        file_utils.get_server_block.return_value = {'protocol': 'ftp'}
+        file_utils.get_hostname.return_value = 'server.example.com'
+
+        copy_from_device(
+            device,
+            local_path='flash:test.txt',
+            remote_path='/remote/results',
+            server='server',
+        )
+
+        self.assertEqual(
+            file_utils.copyfile.call_args.kwargs['destination'],
+            'ftp://server.example.com//remote/results/test.txt')
+        is_dir.assert_called()
+
+    def test_copy_source_size_normalizes_slashless_crashinfo_path(self):
+        device = MagicMock()
+        device.api.get_file_size.return_value = {'size': '12'}
+        file_utils = MagicMock()
+
+        result = _copy_source_size(
+            device, file_utils, 'crashinfo:router_crashinfo.core.gz', 300)
+
+        self.assertEqual(result, 12)
+        device.api.get_file_size.assert_called_once_with(
+            file='crashinfo:/router_crashinfo.core.gz')
+        file_utils.stat.assert_not_called()
+
+    @patch('genie.libs.sdk.apis.utils.os.path.getsize', return_value=12)
+    def test_verify_copy_does_not_promote_local_backend_failure(
+            self, get_size):
+        result = {
+            'status': 'failure',
+            'verified': False,
+            'error': 'not copied',
+        }
+
+        result = _verify_copy_result(
+            result=result,
+            device=MagicMock(),
+            file_utils=MagicMock(),
+            source='flash:test.txt',
+            destination_path='/tmp/test.txt',
+            server=None,
+            remote_file_path=None,
+            protocol='scp',
+            timeout=300,
+        )
+
+        self.assertEqual(result['status'], 'failure')
+        self.assertFalse(result['verified'])
+        get_size.assert_not_called()
+
+    @patch('genie.libs.sdk.apis.utils.get_file_size_from_server',
+           return_value=12)
+    @patch('genie.libs.sdk.apis.utils.FileUtils.from_device')
+    def test_copy_from_device_resolves_remote_only_directory(
+            self, from_device, get_size):
+        device = MagicMock()
+        file_utils = from_device.return_value
+        file_utils.get_server_block.return_value = {'protocol': 'ftp'}
+        file_utils.get_hostname.return_value = 'server.example.com'
+        file_utils.stat.return_value = {'size': '12'}
+        file_utils.copyfile.return_value = 'Copy complete.'
+
+        result = copy_from_device(
+            device,
+            local_path='flash:test.txt',
+            remote_path='/remote-only/results',
+            remote_path_is_dir=True,
+            server='server',
+            return_result=True,
+            verify_transfer=True,
+        )
+
+        self.assertEqual(
+            result['resolved_destination'],
+            'ftp://server.example.com//remote-only/results/test.txt')
+        self.assertEqual(result['status'], 'success')
+        self.assertTrue(result['verified'])
+
+    @patch('genie.libs.sdk.apis.utils.FileUtils.from_device')
+    def test_copy_from_device_redacts_result_destinations(self, from_device):
+        device = MagicMock()
+        file_utils = from_device.return_value
+        file_utils.get_server_block.return_value = {'protocol': 'ftp'}
+        file_utils.get_hostname.return_value = 'server.example.com'
+        file_utils.copyfile.return_value = {
+            'status': 'indeterminate',
+            'verified': False,
+            'requested_destination':
+                'ftp://user:password@server.example.com/file.txt',
+            'resolved_destination':
+                'ftp://user:password@server.example.com/file.txt',
+        }
+
+        result = copy_from_device(
+            device,
+            local_path='flash:test.txt',
+            remote_path='file.txt',
+            server='server',
+            return_result=True,
+        )
+
+        self.assertNotIn('user:password@', result['requested_destination'])
+        self.assertNotIn('user:password@', result['resolved_destination'])
+        self.assertIn('****:****@', result['resolved_destination'])
+
+    @patch('genie.libs.sdk.apis.utils.FileUtils.from_device')
+    def test_copy_from_device_result_is_indeterminate_without_verification(
+            self, from_device):
+        device = MagicMock()
+        file_utils = from_device.return_value
+        file_utils.get_server_block.return_value = {'protocol': 'ftp'}
+        file_utils.get_hostname.return_value = 'server.example.com'
+        file_utils.copyfile.return_value = 'Copy complete.'
+
+        result = copy_from_device(
+            device,
+            local_path='flash:test.txt',
+            remote_path='/tmp/test.txt',
+            server='server',
+            return_result=True,
+        )
+
+        self.assertEqual(result['status'], 'indeterminate')
+        self.assertFalse(result['verified'])
+        self.assertEqual(result['output'], 'Copy complete.')
+
+    @patch('genie.libs.sdk.apis.utils.FileUtils.from_device')
+    def test_copy_from_device_result_reports_failure(self, from_device):
+        device = MagicMock()
+        file_utils = from_device.return_value
+        file_utils.get_server_block.return_value = {'protocol': 'ftp'}
+        file_utils.get_hostname.return_value = (
+            'user:password@server.example.com')
+        file_utils.copyfile.side_effect = OSError('destination unavailable')
+
+        result = copy_from_device(
+            device,
+            local_path='flash:test.txt',
+            remote_path='/tmp/test.txt',
+            server='server',
+            return_result=True,
+        )
+
+        self.assertEqual(result['status'], 'failure')
+        self.assertFalse(result['verified'])
+        self.assertIn('destination unavailable', result['error'])
+        self.assertNotIn('user:password@', result['requested_destination'])
+        self.assertNotIn('user:password@', result['resolved_destination'])
+
+    @patch('genie.libs.sdk.apis.utils.FileUtils.from_device')
+    def test_copy_from_device_reports_prerequisite_configuration_failure(
+            self, from_device):
+        device = MagicMock()
+        file_utils = from_device.return_value
+        file_utils.get_server_block.return_value = {'protocol': 'ftp'}
+        file_utils.get_hostname.return_value = 'server.example.com'
+        error = RuntimeError('file transfer prerequisite configuration failed')
+        error.phase = 'prerequisite_configuration'
+        file_utils.copyfile.side_effect = error
+
+        result = copy_from_device(
+            device,
+            local_path='flash:test.txt',
+            remote_path='/tmp/test.txt',
+            server='server',
+            return_result=True,
+        )
+
+        self.assertEqual(result['status'], 'failure')
+        self.assertEqual(result['phase'], 'prerequisite_configuration')
+        self.assertFalse(result['verified'])
+
+    @patch('genie.libs.sdk.apis.utils.FileUtils.from_device')
+    def test_copy_from_device_legacy_return_is_unchanged(self, from_device):
+        device = MagicMock()
+        file_utils = from_device.return_value
+        file_utils.get_server_block.return_value = {'protocol': 'ftp'}
+        file_utils.get_hostname.return_value = 'server.example.com'
+        file_utils.copyfile.return_value = 'legacy command output'
+
+        result = copy_from_device(
+            device,
+            local_path='flash:test.txt',
+            remote_path='/tmp/test.txt',
+            server='server',
+        )
+
+        self.assertEqual(result, 'legacy command output')
+        self.assertNotIn('return_result', file_utils.copyfile.call_args[1])
+
+    @patch('genie.libs.sdk.apis.utils._copy_with_runtime_proxy_retry')
+    @patch('genie.libs.sdk.apis.utils.FileUtils.from_device')
+    def test_copy_from_device_optional_filename_result(self, from_device,
+                                                       retry):
+        device = MagicMock()
+        device.hostname = 'Router'
+        retry.return_value = 'copy output'
+
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(copy_from_device(
+                device, 'flash:techsupport.tar.gz', directory, None, None,
+                None, 300, False, True, None, False, False, None, True),
+                'Router_techsupport.tar.gz')
+            self.assertEqual(copy_from_device(
+                device, local_path='flash:techsupport.tar.gz',
+                remote_path=directory, return_filename=True),
+                'Router_techsupport.tar.gz')
+            self.assertEqual(copy_from_device(
+                device, local_path='flash:techsupport.tar.gz',
+                remote_path=directory), 'copy output')
+
+            destination = str(Path(directory) / 'custom.tar.gz')
+            self.assertEqual(copy_from_device(
+                device, local_path='flash:techsupport.tar.gz',
+                remote_path=destination, return_filename=True),
+                'custom.tar.gz')
+
+            with patch('genie.libs.sdk.apis.utils.datetime') as datetime_mock:
+                datetime_mock.utcnow.return_value.strftime.return_value = \
+                    '20250101T010203000000'
+                self.assertEqual(copy_from_device(
+                    device, local_path='flash:techsupport.tar.gz',
+                    remote_path=directory, timestamp=True,
+                    return_filename=True),
+                    'Router_techsupport.tar.gz_20250101T010203000')
+
+            for failed_result in (False, None):
+                with self.subTest(failed_result=failed_result):
+                    retry.return_value = failed_result
+                    self.assertIs(copy_from_device(
+                        device, local_path='flash:techsupport.tar.gz',
+                        remote_path=directory, return_filename=True),
+                        failed_result)
+
+    @patch('genie.libs.sdk.apis.utils.get_file_size_from_server',
+           return_value=7)
+    @patch('genie.libs.sdk.apis.utils.FileUtils.from_device')
+    def test_copy_from_device_preserves_positional_result_options(
+            self, from_device, get_size):
+        device = MagicMock()
+        file_utils = from_device.return_value
+        file_utils.get_server_block.return_value = {'protocol': 'https'}
+        file_utils.get_hostname.return_value = 'server.example.com'
+        file_utils.stat.return_value = {'size': 7}
+        file_utils.copyfile.return_value = 'Copy complete.'
+
+        result = copy_from_device(
+            device, 'flash:test.txt', '/remote-only/results', 'server',
+            'https', None, 300, False, True, 8443, True)
+
+        self.assertIsInstance(result, dict)
+        self.assertEqual(result['status'], 'indeterminate')
+        self.assertIs(result['verified'], False)
+        self.assertEqual(result['resolved_destination'],
+                         'https://server.example.com:8443//remote-only/results')
+        self.assertIs(file_utils.copyfile.call_args.kwargs['return_result'], True)
+        get_size.assert_not_called()
+
+        for verify, is_directory in ((False, True), (True, False), (True, True)):
+            with self.subTest(verify=verify, is_directory=is_directory):
+                get_size.reset_mock()
+                result = copy_from_device(
+                    device, 'flash:test.txt', '/remote-only/results', 'server',
+                    'https', None, 300, False, True, 8443, True, verify, is_directory)
+
+                self.assertIsInstance(result, dict)
+                self.assertEqual(result['status'],
+                                 'success' if verify else 'indeterminate')
+                self.assertIs(result['verified'], verify)
+                self.assertEqual(
+                    result['resolved_destination'],
+                    'https://server.example.com:8443//remote-only/results'
+                    + ('/test.txt' if is_directory else ''))
+                if verify:
+                    self.assertEqual(result['source_size'], 7)
+                    self.assertEqual(result['destination_size'], 7)
+                    get_size.assert_called_once()
+                else:
+                    get_size.assert_not_called()
+
+    @patch('genie.libs.sdk.apis.utils._copy_with_runtime_proxy_retry',
+           return_value='copy output')
+    @patch('genie.libs.sdk.apis.utils.FileUtils.from_device')
+    def test_copy_from_device_verified_result_precedes_filename(
+            self, from_device, retry):
+        device = MagicMock()
+        device.hostname = 'Router'
+        device.api.get_file_size.return_value = 7
+
+        with tempfile.TemporaryDirectory() as directory:
+            destination = Path(directory) / 'Router_techsupport.tar.gz'
+            destination.write_bytes(b'payload')
+
+            result = copy_from_device(
+                device, local_path='flash:techsupport.tar.gz',
+                remote_path=directory, return_filename=True,
+                return_result=True, verify_transfer=True)
+
+            self.assertIsInstance(result, dict)
+            self.assertEqual(result['status'], 'success')
+            self.assertIs(result['verified'], True)
+            self.assertEqual(result['resolved_destination'], str(destination))
+
+    @patch('genie.libs.sdk.apis.utils.FileUtils.from_device')
+    def test_copy_from_device_named_server_keeps_transfer_output(
+            self, from_device):
+        device = MagicMock()
+        file_utils = from_device.return_value
+        file_utils.get_server_block.return_value = {'protocol': 'scp'}
+        file_utils.get_hostname.return_value = 'server.example.com'
+        file_utils.copyfile.return_value = 'copy output'
+
+        self.assertEqual(copy_from_device(
+            device, local_path='flash:test.txt', remote_path='uploads/test.txt',
+            server='server', return_filename=True), 'copy output')
 
     @patch('genie.libs.sdk.apis.utils.FileUtils.from_device')
     def test_copy_from_device_supports_server_port(self, from_device):
@@ -409,6 +1146,8 @@ class TestUtilsApi(unittest.TestCase):
 
     def test_copy_from_device_session_source_is_gateway(self):
         device = MagicMock()
+        device.device = device
+        device.state_machine.current_state = 'enable'
         device.hostname = 'router'
         device.os = 'iosxe'
         device.management = {'gateway': {'ipv4': '192.168.122.1'}}
@@ -416,7 +1155,7 @@ class TestUtilsApi(unittest.TestCase):
         device.api.get_mgmt_ip_and_mgmt_src_ip_addresses = Mock(
             return_value=('192.168.122.77', ['192.168.122.1']))
         device.api.get_local_ip = Mock(return_value='127.0.0.1')
-        device.execute = Mock()
+        device.execute = Mock(return_value='')
 
         with patch('genie.libs.sdk.apis.utils.log.info') as log_info:
             copy_from_device(
@@ -433,6 +1172,8 @@ class TestUtilsApi(unittest.TestCase):
 
     def test_copy_from_device_session_source_looks_like_gateway_without_testbed_gateway(self):
         device = MagicMock()
+        device.device = device
+        device.state_machine.current_state = 'enable'
         device.hostname = 'router'
         device.os = 'iosxe'
         # No configured gateway, but a management address with a reliable /24
@@ -443,7 +1184,7 @@ class TestUtilsApi(unittest.TestCase):
         device.api.get_mgmt_ip_and_mgmt_src_ip_addresses = Mock(
             return_value=('192.168.122.77', ['192.168.122.1']))
         device.api.get_local_ip = Mock(return_value='127.0.0.1')
-        device.execute = Mock()
+        device.execute = Mock(return_value='')
 
         with patch('genie.libs.sdk.apis.utils.log.info') as log_info:
             copy_from_device(
@@ -460,6 +1201,8 @@ class TestUtilsApi(unittest.TestCase):
 
     def test_copy_from_device_via_proxy(self):
         device = MagicMock()
+        device.device = device
+        device.state_machine.current_state = 'enable'
         device.hostname = 'router'
         device.os = 'iosxe'
         device.via = 'cli'
@@ -467,7 +1210,7 @@ class TestUtilsApi(unittest.TestCase):
         device.connections['cli'].get = Mock(return_value='js')
         device.testbed.devices = {}
         device.testbed.devices['js'] = MagicMock()
-        device.testbed.devices['js'].api.socat_relay = Mock(return_value=2000)
+        device.testbed.devices['js'].api.start_socat_relay = Mock(return_value=(2000, '1234'))
         device.testbed.devices['js'].api.get_local_ip = Mock(return_value='127.0.0.1')
         device.testbed.devices['js'].execute = Mock(return_value='inet 127.0.0.2')
         device.api.get_proxy = Mock(return_value='js')
@@ -475,12 +1218,17 @@ class TestUtilsApi(unittest.TestCase):
         device.api.get_mgmt_ip_and_mgmt_src_ip_addresses = Mock(return_value=('127.0.0.1', ['127.0.0.2']))
         device.api.get_local_ip = Mock(return_value='127.0.0.1')
         device.api.convert_server_to_linux_device = Mock(return_value=None)
-        device.execute = Mock()
+        device.execute = Mock(return_value='')
         copy_from_device(device, local_path='flash:test.txt', protocol='http')
         assert re.search(r'copy flash:test.txt http://\w+:\w+@127.0.0.2:2000/router_test.txt', str(device.execute.call_args))
+        js_api = device.testbed.devices['js'].api
+        js_api.stop_socat_relay.assert_called_once_with(
+            socat_pid='1234', **js_api.start_socat_relay.call_args.kwargs)
 
     def test_copy_from_device_via_testbed_servers_proxy(self):
         device = MagicMock()
+        device.device = device
+        device.state_machine.current_state = 'enable'
         device.hostname = 'router'
         device.os = 'iosxe'
         device.via = 'cli'
@@ -489,9 +1237,9 @@ class TestUtilsApi(unittest.TestCase):
         device.connections['cli']['proxy'] = 'proxy'
         device.api.get_mgmt_ip_and_mgmt_src_ip_addresses = Mock(return_value=('127.0.0.1', ['127.0.0.2']))
         device.api.get_local_ip = Mock(return_value='127.0.0.1')
-        device.execute = Mock()
+        device.execute = Mock(return_value='')
         server = MagicMock()
-        server.api.socat_relay = Mock(return_value=2000)
+        server.api.start_socat_relay = Mock(return_value=(2000, '1234'))
         server.api.get_local_ip = Mock(return_value='127.0.0.1')
         server.execute = Mock(return_value='inet 127.0.0.2')
         server.api.get_route_iface_source_ip = Mock(return_value=(None, '127.0.0.2'))
@@ -522,7 +1270,7 @@ class TestUtilsApi(unittest.TestCase):
         proxy.api.get_local_ip.return_value = '127.0.0.1'
         proxy.api.get_route_iface_source_ip.return_value = (
             'eth0', '127.0.0.2')
-        proxy.api.socat_relay.return_value = 2000
+        proxy.api.start_socat_relay.return_value = (2000, '1234')
         selector.return_value = {
             'server_name': 'route-proxy', 'proxy_device': proxy,
             'device_ip': '127.0.0.2', 'connected': True,
@@ -560,7 +1308,8 @@ class TestUtilsApi(unittest.TestCase):
                     get_local_ip=Mock(return_value='127.0.0.1'),
                     get_route_iface_source_ip=Mock(
                         return_value=('eth0', '127.0.0.2')),
-                    socat_relay=Mock(return_value=2000))
+                    start_socat_relay=Mock(return_value=(2000, '1234')),
+                    stop_socat_relay=Mock())
 
             def _connect(self):
                 self.connected = True
@@ -623,7 +1372,8 @@ class TestUtilsApi(unittest.TestCase):
                     get_local_ip=Mock(return_value='127.0.0.1'),
                     get_route_iface_source_ip=Mock(
                         return_value=('eth0', '127.0.0.2')),
-                    socat_relay=relay)
+                    start_socat_relay=relay,
+                    stop_socat_relay=Mock())
 
             def _connect(self):
                 self.connected = True
@@ -649,7 +1399,7 @@ class TestUtilsApi(unittest.TestCase):
                         if relay_failure == 'exception'
                         else Mock(return_value=None))
                     first = Proxy(first_relay)
-                    second = Proxy(Mock(return_value=2000))
+                    second = Proxy(Mock(return_value=(2000, '1234')))
                     proxies = {'first': first, 'second': second}
                     api = SimpleNamespace(
                         get_proxy=Mock(return_value=None),
@@ -685,12 +1435,16 @@ class TestUtilsApi(unittest.TestCase):
                             device, local_path='flash:test.txt',
                             protocol='http')
 
-                    first.api.socat_relay.assert_called_once_with(
+                    first.api.start_socat_relay.assert_called_once_with(
                         remote_ip='127.0.0.1', remote_port=8080,
                         protocol='TCP4')
-                    second.api.socat_relay.assert_called_once_with(
+                    second.api.start_socat_relay.assert_called_once_with(
                         remote_ip='127.0.0.1', remote_port=8080,
                         protocol='TCP4')
+                    first.api.stop_socat_relay.assert_not_called()
+                    second.api.stop_socat_relay.assert_called_once_with(
+                        socat_pid='1234', remote_ip='127.0.0.1',
+                        remote_port=8080, protocol='TCP4')
                     copyfile = file_utils.from_device.return_value.copyfile
                     self.assertEqual(copyfile.call_count, 1)
 
@@ -706,7 +1460,7 @@ class TestUtilsApi(unittest.TestCase):
         proxy.api.get_local_ip.return_value = '127.0.0.1'
         proxy.api.get_route_iface_source_ip.return_value = (
             'eth0', '127.0.0.2')
-        proxy.api.socat_relay.return_value = 2000
+        proxy.api.start_socat_relay.return_value = (2000, '1234')
         selector.return_value = {
             'server_name': 'proxy-a', 'proxy_device': proxy,
             'device_ip': '10.20.1.5', 'connected': True,
@@ -740,17 +1494,20 @@ class TestUtilsApi(unittest.TestCase):
             with self.subTest(error=type(error).__name__):
                 selector.reset_mock()
                 invalidate.reset_mock()
-                proxy.api.socat_relay.reset_mock()
+                proxy.api.start_socat_relay.reset_mock()
+                proxy.api.stop_socat_relay.reset_mock()
                 fu.copyfile.reset_mock()
                 fu.copyfile.side_effect = error
 
-                result = copy_from_device(
-                    device, local_path='flash:test.txt', protocol='http')
-
-                self.assertIsNone(result)
+                with self.assertRaises(type(error)):
+                    copy_from_device(
+                        device, local_path='flash:test.txt', protocol='http')
                 selector.assert_called_once()
                 invalidate.assert_not_called()
-                proxy.api.socat_relay.assert_called_once()
+                proxy.api.start_socat_relay.assert_called_once()
+                proxy.api.stop_socat_relay.assert_called_once_with(
+                    socat_pid='1234',
+                    **proxy.api.start_socat_relay.call_args.kwargs)
                 fu.copyfile.assert_called_once()
 
     def test_convert_server_to_linux_device_missing_server_block(self):
@@ -854,6 +1611,8 @@ class TestUtilsApi(unittest.TestCase):
 
     def test_copy_to_device(self):
         device = MagicMock()
+        device.device = device
+        device.state_machine.current_state = 'enable'
         device.os = 'iosxe'
         device.via = 'cli'
         device.connections = {}
@@ -862,7 +1621,7 @@ class TestUtilsApi(unittest.TestCase):
         device.api.get_mgmt_ip_and_mgmt_src_ip_addresses = Mock(return_value=('127.0.0.1', ['127.0.0.1']))
         device.api.get_local_ip = Mock(return_value='127.0.0.1')
         device.api.convert_server_to_linux_device = Mock(return_value=None)
-        device.execute = Mock()
+        device.execute = Mock(return_value='')
         copy_to_device(device, remote_path='/tmp/test.txt', protocol='http')
         assert re.search(r'copy http://\w+:\w+@127.0.0.1:\d+/test.txt flash:', str(device.execute.call_args))
 
@@ -914,6 +1673,8 @@ class TestUtilsApi(unittest.TestCase):
 
     def test_copy_to_device_via_proxy(self):
         device = MagicMock()
+        device.device = device
+        device.state_machine.current_state = 'enable'
         device.is_ha = False
         device.os = 'iosxe'
         device.via = 'cli'
@@ -922,15 +1683,95 @@ class TestUtilsApi(unittest.TestCase):
         device.connections['cli'].get = Mock(return_value='js')
         device.testbed.devices = {'js':device_1}
         device.api.get_proxy = Mock(return_value='js')
-        device_1.api.socat_relay = Mock(return_value=2000)
+        device_1.api.start_socat_relay = Mock(return_value=(2000, '1234'))
         device_1.api.get_local_ip  = Mock(return_value='127.0.0.1')
         device_1.execute = Mock(return_value='inet 127.0.0.2')
         device_1.api.get_route_iface_source_ip = Mock(return_value=(None, '127.0.0.2'))
         device.api.get_local_ip = Mock(return_value='127.0.0.1')
         device.api.convert_server_to_linux_device = Mock(return_value=None)
-        device.execute = Mock()
+        device.execute = Mock(return_value='')
         copy_to_device(device, remote_path='/tmp/test.txt', protocol='http')
         assert re.search(r'copy http://\w+:\w+@127.0.0.2:2000/test.txt flash:', str(device.execute.call_args))
+        device_1.api.stop_socat_relay.assert_called_once_with(
+            socat_pid='1234', **device_1.api.start_socat_relay.call_args.kwargs)
+
+    def _proxied_copy_device(self):
+        device = MagicMock()
+        device.device = device
+        device.state_machine.current_state = 'enable'
+        device.is_ha = False
+        device.hostname = 'router'
+        device.os = 'iosxe'
+        device.via = 'cli'
+        proxy = MagicMock()
+        device.connections['cli'] = Mock()
+        device.connections['cli'].get = Mock(return_value='js')
+        device.testbed.devices = {'js': proxy}
+        device.api.get_proxy = Mock(return_value='js')
+        device.api.convert_server_to_linux_device = Mock(return_value=None)
+        device.api.get_local_ip = Mock(return_value='127.0.0.1')
+        device.execute = Mock(return_value='')
+        proxy.api.start_socat_relay = Mock(return_value=(2000, '1234'))
+        proxy.api.get_local_ip = Mock(return_value='127.0.0.1')
+        proxy.api.get_route_iface_source_ip = Mock(
+            return_value=(None, '127.0.0.2'))
+        return device, proxy
+
+    _COPY_CALLS = (
+        (copy_to_device, {'remote_path': '/tmp/test.txt'}),
+        (copy_from_device, {'local_path': 'flash:test.txt'}),
+    )
+
+    @patch('genie.libs.sdk.apis.utils.FileUtils')
+    def test_copy_relay_stop_failure_keeps_copy_result(self, file_utils):
+        copyfile = file_utils.from_device.return_value.copyfile
+        for copy, kwargs in self._COPY_CALLS:
+            with self.subTest(copy=copy.__name__):
+                device, proxy = self._proxied_copy_device()
+                proxy.api.stop_socat_relay = Mock(
+                    side_effect=Exception('proxy gone'))
+                copyfile.reset_mock(side_effect=True)
+                copyfile.return_value = 'copied'
+
+                self.assertEqual(copy(device, protocol='http', **kwargs),
+                                 'copied')
+                proxy.api.stop_socat_relay.assert_called_once_with(
+                    socat_pid='1234',
+                    **proxy.api.start_socat_relay.call_args.kwargs)
+
+    @patch('genie.libs.sdk.apis.utils.FileUtils')
+    def test_copy_relay_stop_failure_keeps_copy_error(self, file_utils):
+        device, proxy = self._proxied_copy_device()
+        proxy.api.stop_socat_relay = Mock(side_effect=Exception('proxy gone'))
+        file_utils.from_device.return_value.copyfile.side_effect = \
+            SubCommandFailure('device rejected copy')
+
+        result = copy_from_device(device, local_path='flash:test.txt',
+                                  protocol='http', return_result=True)
+
+        self.assertEqual(result['status'], 'failure')
+        self.assertIn('device rejected copy', result['error'])
+        self.assertNotIn('proxy gone', result['error'])
+        proxy.api.stop_socat_relay.assert_called_once()
+
+    @patch('genie.libs.sdk.apis.utils.FileUtils')
+    def test_copy_relay_stopped_when_management_source_ip_missing(
+            self, file_utils):
+        copyfile = file_utils.from_device.return_value.copyfile
+        for copy, kwargs in self._COPY_CALLS:
+            with self.subTest(copy=copy.__name__):
+                device, proxy = self._proxied_copy_device()
+                proxy.api.get_route_iface_source_ip = Mock(
+                    return_value=(None, None))
+                copyfile.reset_mock()
+
+                with self.assertRaisesRegex(
+                        RuntimeError, 'Unable to determine management IP address'):
+                    copy(device, protocol='http', **kwargs)
+                copyfile.assert_not_called()
+                proxy.api.stop_socat_relay.assert_called_once_with(
+                    socat_pid='1234',
+                    **proxy.api.start_socat_relay.call_args.kwargs)
 
     @patch(
         'genie.libs.sdk.apis.proxy_selection.select_runtime_proxy_for_device')
@@ -946,10 +1787,10 @@ class TestUtilsApi(unittest.TestCase):
         proxy = MagicMock()
         proxy.api.get_local_ip.return_value = '127.0.0.1'
         proxy.api.get_route_iface_source_ip.return_value = (None, '127.0.0.2')
-        proxy.api.socat_relay.return_value = 2000
+        proxy.api.start_socat_relay.return_value = (2000, '1234')
         device.api.get_proxy.return_value = 'legacy-proxy'
         device.api.convert_server_to_linux_device.return_value = proxy
-        device.execute = Mock()
+        device.execute = Mock(return_value='')
 
         copy_to_device(device, remote_path='/tmp/test.txt', protocol='http')
 
@@ -977,7 +1818,7 @@ class TestUtilsApi(unittest.TestCase):
         proxy.api.get_local_ip.return_value = '2001:db8:1::100'
         proxy.api.get_route_iface_source_ip.return_value = (
             'eth0', '2001:db8:1::1')
-        proxy.api.socat_relay.return_value = 2000
+        proxy.api.start_socat_relay.return_value = (2000, '1234')
         selector.return_value = {
             'server_name': 'route-proxy', 'proxy_device': proxy,
             'device_ip': '2001:db8:2::10', 'connected': True,
@@ -996,8 +1837,11 @@ class TestUtilsApi(unittest.TestCase):
             server_converter=device.api.convert_server_to_linux_device,
             target_prober=device.api.probe_tcp_from_server)
         proxy.connect.assert_not_called()
-        proxy.api.socat_relay.assert_called_once_with(
+        proxy.api.start_socat_relay.assert_called_once_with(
             remote_ip='2001:db8:1::100', remote_port=8080, protocol='TCP6')
+        proxy.api.stop_socat_relay.assert_called_once_with(
+            socat_pid='1234', remote_ip='2001:db8:1::100', remote_port=8080,
+            protocol='TCP6')
         self.assertEqual(
             fu.copyfile.call_args.kwargs['source'],
             'http://user:pass@[2001:db8:1::1]:2000/test.txt')
@@ -1021,7 +1865,8 @@ class TestUtilsApi(unittest.TestCase):
                     get_local_ip=Mock(return_value='192.0.2.10'),
                     get_route_iface_source_ip=Mock(
                         return_value=('eth0', '192.0.2.1')),
-                    socat_relay=Mock(return_value=2000),
+                    start_socat_relay=Mock(return_value=(2000, '1234')),
+                    stop_socat_relay=Mock(),
                 )
 
             def _connect(self):
@@ -1082,6 +1927,8 @@ class TestUtilsApi(unittest.TestCase):
 
     def test_copy_to_device_via_proxy_ha(self):
         device = MagicMock()
+        device.device = device
+        device.state_machine.current_state = 'enable'
         device.is_ha = True
         device.os = 'iosxe'
         device.active.via ='cli'
@@ -1089,18 +1936,20 @@ class TestUtilsApi(unittest.TestCase):
         device.connections['cli'].get = Mock(return_value='js')
         device.testbed.devices = {'js':device_1}
         device.api.get_proxy = Mock(return_value='js')
-        device_1.api.socat_relay = Mock(return_value=2000)
+        device_1.api.start_socat_relay = Mock(return_value=(2000, '1234'))
         device_1.api.get_local_ip  = Mock(return_value='127.0.0.1')
         device_1.execute = Mock(return_value='inet 127.0.0.2')
         device_1.api.get_route_iface_source_ip = Mock(return_value=(None, '127.0.0.2'))
         device.api.get_local_ip = Mock(return_value='127.0.0.1')
         device.api.convert_server_to_linux_device = Mock(return_value=None)
-        device.execute = Mock()
+        device.execute = Mock(return_value='')
         copy_to_device(device, remote_path='/tmp/test.txt', protocol='http')
         assert re.search(r'copy http://\w+:\w+@127.0.0.2:2000/test.txt flash:', str(device.execute.call_args))
 
     def test_copy_to_device_via_testbed_servers_proxy(self):
         device = MagicMock()
+        device.device = device
+        device.state_machine.current_state = 'enable'
         device.hostname = 'router'
         device.os = 'iosxe'
         device.via = 'cli'
@@ -1109,9 +1958,9 @@ class TestUtilsApi(unittest.TestCase):
         device.connections['cli']['proxy'] = 'proxy'
         device.api.get_mgmt_ip_and_mgmt_src_ip_addresses = Mock(return_value=('127.0.0.1', ['127.0.0.2']))
         device.api.get_local_ip = Mock(return_value='127.0.0.1')
-        device.execute = Mock()
+        device.execute = Mock(return_value='')
         server = MagicMock()
-        server.api.socat_relay = Mock(return_value=2000)
+        server.api.start_socat_relay = Mock(return_value=(2000, '1234'))
         server.api.get_local_ip = Mock(return_value='127.0.0.1')
         server.execute = Mock(return_value='inet 127.0.0.2')
         server.api.get_route_iface_source_ip = Mock(return_value=(None, '127.0.0.2'))
@@ -1124,13 +1973,15 @@ class TestUtilsApi(unittest.TestCase):
 
     def test_copy_to_device_session_source_is_gateway(self):
         device = MagicMock()
+        device.device = device
+        device.state_machine.current_state = 'enable'
         device.os = 'iosxe'
         device.management = {'gateway': {'ipv4': '192.168.122.1'}}
         device.api.get_proxy = Mock(return_value=None)
         device.api.get_mgmt_ip_and_mgmt_src_ip_addresses = Mock(
             return_value=('192.168.122.77', ['192.168.122.1']))
         device.api.get_local_ip = Mock(return_value='127.0.0.1')
-        device.execute = Mock()
+        device.execute = Mock(return_value='')
 
         copy_to_device(device, remote_path='/tmp/test.txt', protocol='http')
 
@@ -1140,6 +1991,8 @@ class TestUtilsApi(unittest.TestCase):
 
     def test_copy_to_device_session_source_looks_like_gateway_without_testbed_gateway(self):
         device = MagicMock()
+        device.device = device
+        device.state_machine.current_state = 'enable'
         device.os = 'iosxe'
         # No configured gateway, but a management address with a reliable /24
         # prefix so the gateway can be inferred from the configured subnet.
@@ -1149,7 +2002,7 @@ class TestUtilsApi(unittest.TestCase):
         device.api.get_mgmt_ip_and_mgmt_src_ip_addresses = Mock(
             return_value=('192.168.122.77', ['192.168.122.1']))
         device.api.get_local_ip = Mock(return_value='127.0.0.1')
-        device.execute = Mock()
+        device.execute = Mock(return_value='')
 
         copy_to_device(device, remote_path='/tmp/test.txt', protocol='http')
 
@@ -1193,6 +2046,82 @@ class TestUtilsApi(unittest.TestCase):
             target='ftp://user:pass@proxy.host:2000/path/file.bin',
             timeout_seconds=10)
         proxy_dev.api.stop_socat_relay.assert_called_once_with('1234')
+
+    def test_get_file_size_from_server_via_proxy_relay_failure(self):
+        device = MagicMock()
+        device.api.get_proxy = Mock(return_value='js')
+        device.api.convert_server_to_linux_device = Mock(return_value=None)
+        proxy_dev = MagicMock()
+        proxy_dev.api.start_socat_relay = Mock(return_value=None)
+        device.testbed.devices = {'js': proxy_dev}
+        fu = MagicMock()
+        fu.validate_and_update_url = Mock(return_value='ftp://1.1.1.1/path/file.bin')
+
+        with self.assertRaisesRegex(RuntimeError, 'Unable to set up proxy relay for file verification'):
+            get_file_size_from_server(device=device,
+                                      server='1.1.1.1',
+                                      path='path/file.bin',
+                                      protocol='ftp',
+                                      fu_session=fu)
+
+        proxy_dev.api.start_socat_relay.assert_called_once_with(
+            remote_ip='1.1.1.1', remote_port='21', protocol='TCP4')
+        fu.stat.assert_not_called()
+        proxy_dev.api.stop_socat_relay.assert_not_called()
+
+    @patch('genie.libs.sdk.apis.utils.socket.create_connection')
+    def test_get_server_certificate_pem_via_proxy_relay_failure(self, create_connection):
+        device = MagicMock()
+        device.api.get_proxy = Mock(return_value='js')
+        device.api.convert_server_to_linux_device = Mock(return_value=None)
+        proxy_dev = MagicMock()
+        proxy_dev.api.start_socat_relay = Mock(return_value=None)
+        device.testbed.devices = {'js': proxy_dev}
+
+        with self.assertRaisesRegex(RuntimeError, 'Unable to set up proxy relay for server certificate retrieval'):
+            get_server_certificate_pem(device, 'server.example')
+
+        proxy_dev.api.start_socat_relay.assert_called_once_with(
+            remote_ip='server.example', remote_port=443)
+        create_connection.assert_not_called()
+        proxy_dev.api.stop_socat_relay.assert_not_called()
+
+    @patch('genie.libs.sdk.apis.utils.ssl._create_unverified_context')
+    @patch('genie.libs.sdk.apis.utils.socket.create_connection')
+    def test_get_server_certificate_pem_connection_and_cleanup(self, create_connection, create_context):
+        for proxy, error in (('js', None), ('js', OSError('socket failed')), (None, None)):
+            with self.subTest(proxy=proxy, socket_error=error):
+                create_connection.reset_mock()
+                create_connection.side_effect = error
+                create_context.reset_mock()
+                device = MagicMock()
+                device.api.get_proxy = Mock(return_value=proxy)
+                device.api.convert_server_to_linux_device = Mock(return_value=None)
+                proxy_dev = MagicMock()
+                proxy_dev.api.start_socat_relay = Mock(return_value=(2000, 1234))
+                device.testbed.devices = {'js': proxy_dev}
+                device.testbed.servers = {'js': {'address': 'proxy.host'}}
+                sock = create_connection.return_value.__enter__.return_value
+                ssl_sock = create_context.return_value.wrap_socket.return_value.__enter__.return_value
+                ssl_sock.getpeercert.return_value = b'certificate'
+
+                if error:
+                    with self.assertRaises(OSError) as caught:
+                        get_server_certificate_pem(device, 'server.example')
+                    self.assertIs(caught.exception, error)
+                else:
+                    pem = get_server_certificate_pem(device, 'server.example')
+                    self.assertEqual(pem, ssl.DER_cert_to_PEM_cert(b'certificate'))
+                    create_context.return_value.wrap_socket.assert_called_once_with(
+                        sock, server_hostname='server.example')
+
+                create_connection.assert_called_once_with(
+                    ('proxy.host', 2000) if proxy else ('server.example', 443))
+                if proxy:
+                    proxy_dev.api.stop_socat_relay.assert_called_once_with(1234)
+                else:
+                    device.api.convert_server_to_linux_device.assert_not_called()
+                    proxy_dev.api.stop_socat_relay.assert_not_called()
 
     def test_get_file_size_from_server_via_proxy_custom_port_http(self):
         device = MagicMock()
@@ -1564,6 +2493,103 @@ class TestUtilsApi(unittest.TestCase):
                 golden_image='bootflash:packages.conf',
                 tftp_boot={},
                 recovery_password='lab')
+
+    def test_device_recovery_boot_ha_empty_parent_start(self):
+        from genie.libs.clean.recovery.iosxe import recovery
+
+        for start, boot_method in (
+                ([], 'golden_image'), ((), 'golden_image'),
+                ([], 'tftp_boot'), ((), 'tftp_boot')):
+            for connection_count in range(2, 8):
+                with self.subTest(
+                        start=start, boot_method=boot_method,
+                        connection_count=connection_count):
+                    device = create_test_device(name='aDevice', os='iosxe')
+                    device.destroy = Mock()
+                    device.instantiate = Mock()
+                    device.start = start
+                    device.is_ha = True
+                    commands = [
+                        f'telnet 192.0.2.1 {2006 + index}'
+                        for index in range(connection_count)
+                    ]
+                    device.subconnections = [
+                        SimpleNamespace(
+                            alias=f'rp{index}', start=[command],
+                            state_machine=SimpleNamespace(
+                                current_state='rommon'))
+                        for index, command in enumerate(commands)
+                    ]
+                    boot_info = (
+                        ['bootflash:image.bin'] if boot_method == 'golden_image'
+                        else {
+                            'image': ['image.bin'],
+                            'ip_address': [
+                                f'192.0.2.{10 + index}'
+                                for index in range(connection_count)
+                            ],
+                            'subnet_mask': '255.255.255.0',
+                            'gateway': '192.0.2.1',
+                            'tftp_server': '192.0.2.2',
+                        })
+                    device.clean = {'device_recovery': {boot_method: boot_info}}
+                    device.api.send_break_boot = Mock()
+                    device.api.device_rommon_boot = Mock()
+
+                    with patch("genie.libs.sdk.apis.utils.Lookup") as lookup_mock, \
+                            patch.object(recovery, 'device_recovery') as boot_mock:
+                        lookup_clean = mock.Mock()
+                        worker = Mock(wraps=recovery.recovery_worker)
+                        lookup_clean.clean.recovery.recovery.recovery_worker = worker
+                        lookup_mock.from_device.return_value = lookup_clean
+
+                        device_recovery_boot(device)
+
+                    device.destroy.assert_called_once_with()
+                    device.instantiate.assert_called_once_with(
+                        connection_timeout=750)
+                    worker.assert_called_once()
+                    self.assertIsNone(worker.call_args.kwargs['start'])
+                    self.assertEqual(worker.call_args.kwargs['item'], 0)
+                    device.api.send_break_boot.assert_called_once()
+                    self.assertEqual(
+                        [con.start for con in device.subconnections],
+                        [[command] for command in commands])
+                    if boot_method == 'golden_image':
+                        self.assertEqual(boot_mock.call_count, connection_count)
+                        boot_mock.assert_has_calls([
+                            call(con, 750, boot_info, None)
+                            for con in device.subconnections
+                        ], any_order=True)
+                        device.api.device_rommon_boot.assert_not_called()
+                    else:
+                        boot_mock.assert_not_called()
+                        device.api.device_rommon_boot.assert_called_once_with(
+                            tftp_boot={**boot_info, 'ether_port': 0})
+
+    def test_device_recovery_boot_ha_preserves_worker_failure(self):
+        from genie.libs.clean.recovery.iosxe.recovery import recovery_worker
+
+        device = create_test_device(name='aDevice', os='iosxe')
+        device.destroy = Mock()
+        device.instantiate = Mock()
+        device.start = []
+        device.is_ha = True
+        device.clean = {
+            'device_recovery': {'golden_image': ['bootflash:image.bin']}}
+        error = RuntimeError('Recovery worker failed')
+        worker = mock.create_autospec(recovery_worker, side_effect=error)
+
+        with patch("genie.libs.sdk.apis.utils.Lookup") as lookup_mock:
+            lookup_clean = mock.Mock()
+            lookup_clean.clean.recovery.recovery.recovery_worker = worker
+            lookup_mock.from_device.return_value = lookup_clean
+            with self.assertRaisesRegex(
+                    Exception, 'Failed to boot the device aDevice') as context:
+                device_recovery_boot(device)
+
+        worker.assert_called_once()
+        self.assertIs(context.exception.__cause__, error)
 
     def test_device_recovery_boot_sdwan_start_list(self):
         from genie.libs.clean.recovery.iosxe.sdwan.recovery import (

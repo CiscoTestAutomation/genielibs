@@ -27,20 +27,19 @@ execute:
       new_state: configure
     config-transaction:
       new_state: configure
-    netstat -anp | grep 3240462/socat:
-      response:
+    cat /tmp/genie-socat-0123abcd.pid: '0123abcd 3240462'
+    ? 'tr ''\0'' '' '' </proc/3240462/cmdline; echo; netstat -anp 2>/dev/null | grep -w 3240462/socat'
+    : response:
         - |-
-          (Not all processes could be identified, non-owned process info
-           will not be shown, you would have to be root to see it all.)
+          socat TCP4-LISTEN:0,reuseaddr,fork TCP4:10.28.88.99:80
           tcp        0      0 0.0.0.0:42899           0.0.0.0:*               LISTEN      3240462/socat       
           unix  3      [ ]         DGRAM                    614448634 3240462/socat        
           unix  3      [ ]         DGRAM                    614448635 3240462/socat
       response_type: circular
+    rm -f /tmp/genie-socat-0123abcd.pid: ''
     show version: ''
-    socat TCP4-LISTEN:0,reuseaddr,fork TCP4:10.28.88.99:80 &:
-      response:
-        - '[1] 3240462'
-      response_type: circular
+    ? 'command -v socat >/dev/null 2>&1 || echo "socat: command" "not found"; socat TCP4-LISTEN:0,reuseaddr,fork TCP4:10.28.88.99:80 </dev/null >/dev/null 2>&1 & printf "%s %s\n" 0123abcd "$!" > /tmp/genie-socat-0123abcd.pid'
+    : ''
     term length 0: ''
     term width 0: ''
     show version | include operating mode: ''

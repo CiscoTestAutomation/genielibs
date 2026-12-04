@@ -90,10 +90,10 @@ def configure_routing_ip_route_track(device, ip_address, mask, interface, dest_a
         cmd.append(f"ip route vrf {vrf} {ip_address} {mask} {interface} {dest_add} name {next_hop_name} track {track_obj}")
     else:
         cmd.append(f"ip route {ip_address} {mask} {interface} {dest_add} name {next_hop_name} track {track_obj}")
- 
+
 
     try:
-        device.configure(cmd)    
+        device.configure(cmd)
     except SubCommandFailure as e:
         raise SubCommandFailure(
             "Could not configure object tracking. Error:\n{error}".format(
@@ -101,7 +101,7 @@ def configure_routing_ip_route_track(device, ip_address, mask, interface, dest_a
             )
         )
 
-        
+
 def unconfigure_routing_ip_route_track(device, ip_address, mask, interface, dest_add, next_hop_name, track_obj, vrf = None):
     """ Configure ip route on device
 
@@ -136,7 +136,7 @@ def unconfigure_routing_ip_route_track(device, ip_address, mask, interface, dest
                 error=e
             )
         )
-        
+
 
 def configure_routing_static_routev6(
     device, routev6, mask, vrf=None, interface=None, destination_addressv6=None
@@ -232,9 +232,9 @@ def configure_routing_static_route(
             mask (str): mask the ip address
             interface ('str'): interface name to configure
             destination_address('str'): destination address to configure
-            vrf ('str',optional): Vrf for static route            
+            vrf ('str',optional): Vrf for static route
             dhcp ('boolean',optional): Flag to configure default Gateway obtained from DHCP (Default False)
-            dhcp_metirc('int',optional ): Distance metric for this dhcp route 
+            dhcp_metirc('int',optional ): Distance metric for this dhcp route
         Returns:
             None
 
@@ -242,7 +242,10 @@ def configure_routing_static_route(
             SubCommandFailure
     """
     configs = []
-    if interface and destination_address:
+    if vrf and interface and destination_address:
+        configs.append(
+            f"ip route vrf {vrf} {route} {mask} {interface} {destination_address}")
+    elif interface and destination_address:
         configs.append(
             f"ip route {route} {mask} {interface} {destination_address}")
     elif vrf and destination_address:
@@ -251,9 +254,6 @@ def configure_routing_static_route(
     elif vrf and interface:
         configs.append(
             f"ip route vrf {vrf} {route} {mask} {interface}")
-    elif vrf and destination_address and interface:
-        configs.append(
-            f"ip route vrf {vrf} {route} {mask} {interface} {destination_address} global")
     elif interface:
         configs.append(
             f"ip route {route} {mask} {interface}")
@@ -294,7 +294,10 @@ def unconfigure_routing_static_route(
             SubCommandFailure
     """
     configs = []
-    if interface and destination_address:
+    if vrf and interface and destination_address:
+        configs.append(
+            f"no ip route vrf {vrf} {route} {mask} {interface} {destination_address}")
+    elif interface and destination_address:
         configs.append(
             f"no ip route {route} {mask} {interface} {destination_address}")
     elif vrf and destination_address:
@@ -549,7 +552,7 @@ def set_system_mtu(device, mtu_value):
 
 
 def disable_keepalive_on_interface(device, interface):
-    """ Disables keepalive on interface 
+    """ Disables keepalive on interface
 
         Args:
             device ('obj'): Device obj
@@ -578,7 +581,8 @@ def configure_routing_ip_route_vrf(
     mask,
     vrf,
     interface=None,
-    dest_add=None
+    dest_add=None,
+    global_next_hop=False
     ):
     """ Configure ip vrf route on device
 
@@ -589,33 +593,42 @@ def configure_routing_ip_route_vrf(
             vrf(str)  : vrf name
             interface ('str'): interface name to configure,default is None.
             dest_add('str'): gateway address to configure,default is None.
-            
+            global_next_hop ('bool', optional): append 'global' keyword so the
+                next hop is resolved in the global routing table. Defaults to False.
+
         Returns:
             None
-            
+
         Raises:
             SubCommandFailure
     """
-    
+
     try:
+        if not interface and not dest_add:
+            raise SubCommandFailure(
+                "At least one of 'interface' or 'dest_add' must be provided "
+                "to configure a vrf static route."
+            )
+        if global_next_hop and not dest_add:
+            raise SubCommandFailure(
+                "'global_next_hop' can only be used when a next-hop address "
+                "'dest_add' is provided."
+            )
         if interface and dest_add:
-            device.configure(
-                "ip route vrf {vrf} {ip_address} {mask} {interface} {dest_add}".format(
-                vrf=vrf,ip_address=ip_address,mask=mask,interface=interface,dest_add=dest_add               
+            cmd = "ip route vrf {vrf} {ip_address} {mask} {interface} {dest_add}".format(
+                vrf=vrf,ip_address=ip_address,mask=mask,interface=interface,dest_add=dest_add
                 )
-            )
         elif interface:
-            device.configure(
-                "ip route vrf {vrf} {ip_address} {mask} {interface}".format(
-                vrf=vrf,ip_address=ip_address,mask=mask,interface=interface              
+            cmd = "ip route vrf {vrf} {ip_address} {mask} {interface}".format(
+                vrf=vrf,ip_address=ip_address,mask=mask,interface=interface
                 )
-            )
-        elif dest_add:
-            device.configure(
-                "ip route vrf {vrf} {ip_address} {mask} {dest_add}".format(
-                vrf=vrf,ip_address=ip_address,mask=mask,dest_add=dest_add               
+        else:
+            cmd = "ip route vrf {vrf} {ip_address} {mask} {dest_add}".format(
+                vrf=vrf,ip_address=ip_address,mask=mask,dest_add=dest_add
                 )
-            )
+        if global_next_hop:
+            cmd += " global"
+        device.configure(cmd)
         log.info(
             "Configuration successful for {ip_address} ".format(
                 ip_address=ip_address
@@ -631,7 +644,8 @@ def unconfigure_routing_ip_route_vrf(
     mask,
     vrf,
     interface=None,
-    dest_add=None
+    dest_add=None,
+    global_next_hop=False
     ):
     """ Unconfigure ip vrf route on device
 
@@ -642,26 +656,40 @@ def unconfigure_routing_ip_route_vrf(
             vrf(str)  : vrf name
             interface ('str',optional): interface name to configure, default is None
             dest_add('str',optional): gateway address to configure, default is None
-            
+            global_next_hop ('bool', optional): append 'global' keyword so the
+                next hop is resolved in the global routing table. Defaults to False.
+
         Returns:
             None
-            
+
         Raises:
             SubCommandFailure
     """
+    if not interface and not dest_add:
+        raise SubCommandFailure(
+            "At least one of 'interface' or 'dest_add' must be provided "
+            "to unconfigure a vrf static route."
+        )
+    if global_next_hop and not dest_add:
+        raise SubCommandFailure(
+            "'global_next_hop' can only be used when a next-hop address "
+            "'dest_add' is provided."
+        )
     cmd = []
     if interface and dest_add:
         cmd.append("no ip route vrf {vrf} {ip_address} {mask} {interface} {dest_add}".format(
-            vrf=vrf, ip_address=ip_address, mask=mask, interface=interface, dest_add=dest_add               
+            vrf=vrf, ip_address=ip_address, mask=mask, interface=interface, dest_add=dest_add
             ))
     elif interface:
         cmd.append("no ip route vrf {vrf} {ip_address} {mask} {interface}".format(
-            vrf=vrf, ip_address=ip_address, mask=mask, interface=interface              
+            vrf=vrf, ip_address=ip_address, mask=mask, interface=interface
             ))
-    elif dest_add:
+    else:
         cmd.append("no ip route vrf {vrf} {ip_address} {mask} {dest_add}".format(
-            vrf=vrf, ip_address=ip_address, mask=mask, dest_add=dest_add               
+            vrf=vrf, ip_address=ip_address, mask=mask, dest_add=dest_add
             ))
+    if global_next_hop:
+        cmd[0] += " global"
     try:
         device.configure(cmd)
     except SubCommandFailure as e:
@@ -670,21 +698,21 @@ def unconfigure_routing_ip_route_vrf(
                 Error:\n{error}".format(ip_address=ip_address, error=e\
             )
         )
-              
+
 def configure_default_gateway(device, gateway_ip):
     """ Configures default gateway
 
         Args:
             device ('obj'): Device obj
             gateway_ip ('str'): IP address of gateway to be configured
-              
+
         Returns:
             None
 
         Raises:
             SubCommandFailure
     """
-    
+
     log.info(
         'Configuring default gateway'
     )
@@ -779,7 +807,7 @@ def configure_tftp_source_interface(
             interface ('str'): interface name to configure
         Returns:
             None
-            
+
         Raises:
             SubCommandFailure
     """
@@ -984,19 +1012,19 @@ def configure_routing_ipv6_route_vrf(
 
         Raises:
             SubCommandFailure
-    """            
+    """
     cmd = []
     if interface and dest_add:
         cmd.append("ipv6 route vrf {vrf} {ipv6_address} {interface} {dest_add}".format(
-            vrf=vrf, ipv6_address=ipv6_address, interface=interface, dest_add=dest_add               
+            vrf=vrf, ipv6_address=ipv6_address, interface=interface, dest_add=dest_add
             ))
     elif interface:
         cmd.append("ipv6 route vrf {vrf} {ipv6_address} {interface}".format(
-            vrf=vrf, ipv6_address=ipv6_address, interface=interface              
+            vrf=vrf, ipv6_address=ipv6_address, interface=interface
             ))
     elif dest_add:
         cmd.append("ipv6 route vrf {vrf} {ipv6_address} {dest_add}".format(
-            vrf=vrf, ipv6_address=ipv6_address, dest_add=dest_add               
+            vrf=vrf, ipv6_address=ipv6_address, dest_add=dest_add
             ))
     try:
         device.configure(cmd)
@@ -1028,15 +1056,15 @@ def unconfigure_routing_ipv6_route_vrf(
 
         Raises:
             SubCommandFailure
-    """  
+    """
     cmd = []
     if interface and dest_add:
         cmd.append("no ipv6 route vrf {vrf} {ipv6_address} {interface} {dest_add}".format(
-            vrf=vrf, ipv6_address=ipv6_address, interface=interface, dest_add=dest_add               
+            vrf=vrf, ipv6_address=ipv6_address, interface=interface, dest_add=dest_add
             ))
     elif interface:
         cmd.append("no ipv6 route vrf {vrf} {ipv6_address} {interface}".format(
-            vrf=vrf, ipv6_address=ipv6_address, interface=interface              
+            vrf=vrf, ipv6_address=ipv6_address, interface=interface
             ))
     elif dest_add:
         cmd.append("no ipv6 route vrf {vrf} {ipv6_address} {dest_add}".format(
@@ -1171,7 +1199,7 @@ def unconfigure_stack_mac_persistent_timer(device):
             "Could not unconfigure mac timer on device. Error:\n{e}")
 
 def remove_static_route_all(device):
-    """ remove ip route 
+    """ remove ip route
         Args:
             device ('obj'): Device object
         Returns:

@@ -4,6 +4,7 @@ from unittest.mock import Mock, call, ANY, patch, mock_open
 
 from genie.libs.clean.stages.iosxe.stages import CopyToDevice
 from genie.libs.clean.stages.tests.utils import create_test_device
+from genie.libs.filetransferutils.exceptions import TimeLimitExceededOnFileTransfer
 
 from genie.metaparser.util.schemaengine import Schema
 
@@ -25,6 +26,32 @@ class VerifyCopyToDevice(unittest.TestCase):
         # Instantiate device object. This also sets up commonly needed
         # attributes and Mock objects associated with the device.
         self.device = create_test_device('PE1', os='iosxe')
+
+    def test_copy_to_device_timeout(self):
+        testbed = Testbed('mytb', servers={
+            'server1': {'address': '127.0.0.1', 'protocol': 'scp'}})
+        self.device.testbed = testbed
+        self.device.execute = Mock(return_value='')
+        self.device.api.get_file_size_from_server = Mock(return_value=100)
+        self.device.api.verify_file_exists = Mock(return_value=False)
+        self.device.api.free_up_disk_space = Mock(return_value=True)
+        self.device.api.copy_to_device = Mock(side_effect=TimeLimitExceededOnFileTransfer(
+            "File copy command 'copy scp://****:****@127.0.0.1/image.bin bootflash:image.bin' "
+            'timed out after 3600.0 seconds (configured timeout: 3600 seconds)'))
+        steps = Steps()
+
+        with self.assertRaises(TerminateStepSignal):
+            self.cls.copy_to_device(
+                steps=steps, device=self.device,
+                origin={'files': ['/path/image.bin'], 'hostname': 'server1'},
+                destination={'directory': 'bootflash:'}, protocol='scp',
+                timeout=3600, copy_attempts=1, verify_running_image=False)
+
+        failed_steps = [step for step in steps.details if step.result == Failed]
+        self.assertTrue(failed_steps)
+        self.assertIn('copy scp://', str(failed_steps[-1].result.reason))
+        self.assertIn('configured timeout: 3600 seconds', str(failed_steps[-1].result.reason))
+        self.device.api.copy_to_device.assert_called_once()
 
     def test_copy_to_device(self):
 
@@ -87,17 +114,18 @@ class VerifyCopyToDevice(unittest.TestCase):
                                             hostname='server1'),
                                 destination=dict(directory='bootflash:'),
                                 protocol='scp',
+                                timeout=3600,
                                 verify_running_image=False)
         # Check that the result is expected
         self.assertEqual(Passed, steps.details[0].result)
         self.device.execute.assert_has_calls([
-            call('dir bootflash:'),
+            call('dir bootflash:', timeout=300),
             call(f'copy scp://127.0.0.1//path/test.bin bootflash:/test.bin',
                  prompt_recovery=False,
-                 timeout=300,
+                 timeout=3600,
                  reply=ANY,
                  error_pattern=ANY),
-            call('dir bootflash:')
+            call('dir bootflash:', timeout=300)
         ])
 
     def test_do_not_skip_copy_to_device_for_smu(self):
@@ -195,13 +223,13 @@ class VerifyCopyToDevice(unittest.TestCase):
         # check if image copy succeeded
         self.assertEqual(Passed, steps.details[12].result)
         self.device.execute.assert_has_calls([
-            call('dir bootflash:'),
+            call('dir bootflash:', timeout=300),
             call(f'copy tftp://127.0.0.1//path/smu.bin bootflash:/smu.bin',
                  prompt_recovery=False,
                  timeout=300,
                  reply=ANY,
                  error_pattern=ANY),
-            call('dir bootflash:')
+            call('dir bootflash:', timeout=300)
         ])
 
     def test_copy_to_device_long_filename(self):
@@ -270,13 +298,13 @@ class VerifyCopyToDevice(unittest.TestCase):
         # Check that the result is expected
         self.assertEqual(Passed, steps.details[0].result)
         self.device.execute.assert_has_calls([
-            call('dir bootflash:'),
+            call('dir bootflash:', timeout=300),
             call(f'copy scp://127.0.0.1//path/{filler}test.bin bootflash:',
                  prompt_recovery=False,
                  timeout=300,
                  reply=ANY,
                  error_pattern=ANY),
-            call('dir bootflash:')
+            call('dir bootflash:', timeout=300)
         ])
 
     def test_copy_to_device_unique_file_name(self):
@@ -347,13 +375,13 @@ class VerifyCopyToDevice(unittest.TestCase):
         # Check that the result is expected
         self.assertEqual(Passed, steps.details[0].result)
         self.device.execute.assert_has_calls([
-            call('dir bootflash:'),
+            call('dir bootflash:', timeout=300),
             call(f'copy scp://127.0.0.1//path/{filler}test.bin bootflash:',
                  prompt_recovery=False,
                  timeout=300,
                  reply=ANY,
                  error_pattern=ANY),
-            call('dir bootflash:')
+            call('dir bootflash:', timeout=300)
         ])
 
     def test_copy_to_device_rename_images(self):
@@ -426,13 +454,13 @@ class VerifyCopyToDevice(unittest.TestCase):
         # Check that the result is expected
         self.assertEqual(Passed, steps.details[0].result)
         self.device.execute.assert_has_calls([
-            call('dir bootflash:'),
+            call('dir bootflash:', timeout=300),
             call(f'copy scp://127.0.0.1/{file_path} bootflash:/test.bin_0',
                  prompt_recovery=False,
                  timeout=300,
                  reply=ANY,
                  error_pattern=ANY),
-            call('dir bootflash:')
+            call('dir bootflash:', timeout=300)
         ])
 
     def test_copy_to_device_verify_running_image_1(self):
@@ -724,13 +752,13 @@ class VerifyCopyToDevice(unittest.TestCase):
         # Check that the result is expected
         self.assertEqual(Passed, steps.details[0].result)
         self.device.execute.assert_has_calls([
-            call('dir bootflash:'),
+            call('dir bootflash:', timeout=300),
             call(f'copy scp://127.0.0.1//path/test.bin bootflash:/test.bin',
                  prompt_recovery=False,
                  timeout=300,
                  reply=ANY,
                  error_pattern=ANY),
-            call('dir bootflash:')
+            call('dir bootflash:', timeout=300)
         ])
 
     def test_copy_to_device_verify_md5_hash_pass(self):
@@ -914,13 +942,13 @@ class VerifyCopyToDevice(unittest.TestCase):
         # Check that the result is expected
         self.assertEqual(Passx, steps.details[1].result)
         self.device.execute.assert_has_calls([
-            call('dir bootflash:'),
+            call('dir bootflash:', timeout=300),
             call(f'copy scp://127.0.0.1//path/test.bin bootflash:/test.bin',
                  prompt_recovery=False,
                  timeout=300,
                  reply=ANY,
                  error_pattern=ANY),
-            call('dir bootflash:')
+            call('dir bootflash:', timeout=300)
         ])
 
     def test_copy_to_device_verify_hash_not_match(self):
@@ -1011,13 +1039,13 @@ class VerifyCopyToDevice(unittest.TestCase):
         # Check that the result is expected
         self.assertEqual(Passx, steps.details[1].result)
         self.device.execute.assert_has_calls([
-            call('dir bootflash:'),
+            call('dir bootflash:', timeout=300),
             call(f'copy scp://127.0.0.1//path/test.bin bootflash:/test.bin',
                  prompt_recovery=False,
                  timeout=300,
                  reply=ANY,
                  error_pattern=ANY),
-            call('dir bootflash:')
+            call('dir bootflash:', timeout=300)
         ])
 
 
@@ -1109,3 +1137,61 @@ class TestCopyToDeviceShellOption(unittest.TestCase):
         """Omitting shell must forward shell=False (default transfer path)."""
         _, called_kwargs = self._run_copy()
         self.assertIs(called_kwargs['shell'], False)
+
+
+class TestCopyToDeviceServerRootPath(unittest.TestCase):
+    """Coverage for keeping configured and server-relative paths distinct."""
+
+    def setUp(self):
+        self.cls = CopyToDevice()
+        self.cls.history = {'CopyToDevice': AttrDict({'parameters': {}})}
+        self.device = create_test_device('PE1', os='iosxe')
+
+    def test_truncated_copy_is_detected_with_configured_source_path(self):
+        source_path = '/auto/ws/user/image.bin'
+        remote_path = '/ws/user/image.bin'
+        steps = Steps()
+        self.device.testbed = Testbed(
+            'mytb',
+            servers={'server1': {
+                'address': '127.0.0.1',
+                'protocol': 'scp',
+                'path': '/auto',
+            }})
+        self.device.execute = Mock(return_value='')
+        self.device.api.copy_to_device = Mock(return_value='Copied file')
+        self.device.api.get_file_size_from_server = Mock()
+        self.device.api.verify_file_exists = Mock(side_effect=[False, False])
+        self.device.api.free_up_disk_space = Mock(return_value=True)
+        file_utils = Mock()
+        file_utils.get_server_block.return_value = {'path': '/auto'}
+        file_utils.get_hostname.return_value = '127.0.0.1'
+
+        with patch(
+                'genie.libs.clean.stages.iosxe.stages.FileUtils',
+                return_value=file_utils), patch(
+                    'genie.libs.clean.stages.iosxe.stages.os.stat',
+                    return_value=Mock(st_size=100)) as stat:
+            with self.assertRaises(TerminateStepSignal):
+                self.cls.copy_to_device(
+                    steps=steps,
+                    device=self.device,
+                    origin={'files': [source_path], 'hostname': 'server1'},
+                    destination={'directory': 'bootflash:'},
+                    protocol='scp',
+                    verify_running_image=False,
+                )
+
+        stat.assert_any_call(source_path)
+        file_utils.get_server_block.assert_any_call('server1')
+        self.device.api.get_file_size_from_server.assert_not_called()
+        self.device.api.copy_to_device.assert_called_once()
+        self.assertEqual(
+            self.device.api.copy_to_device.call_args.kwargs['remote_path'],
+            remote_path)
+        verify_calls = self.device.api.verify_file_exists.call_args_list
+        self.assertEqual(verify_calls[0].kwargs['size'], 100)
+        self.assertEqual(verify_calls[1].kwargs['size'], 100)
+        self.assertIn(
+            source_path,
+            self.cls.history['CopyToDevice'].parameters['image_mapping'])

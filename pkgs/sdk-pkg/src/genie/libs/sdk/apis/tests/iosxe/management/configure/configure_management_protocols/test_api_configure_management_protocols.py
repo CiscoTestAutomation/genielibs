@@ -41,6 +41,14 @@ class TestConfigureManagementProtocols(TestCase):
         expected_output = None
         self.assertEqual(result, expected_output)
 
+    def test_layer3_source_and_explicit_protocol_override(self):
+        protocols = ['ssh', 'netconf', 'telnet', {'ntp': {'source_interface': 'Loopback0'}}]
+        configure_management_protocols(self.device, protocols, source_interface='Vlan11')
+        self.device.api.configure_management_ssh.assert_called_once_with(interface='Vlan11')
+        self.device.api.configure_management_netconf.assert_called_once_with(interface='Vlan11')
+        self.device.api.configure_management_telnet.assert_called_once_with()
+        self.device.api.configure_management_ntp.assert_called_once_with(source_interface='Loopback0')
+
     def test_configure_management_protocols_ntp(self):
         result = configure_management_protocols(self.device, ['ntp'])
 

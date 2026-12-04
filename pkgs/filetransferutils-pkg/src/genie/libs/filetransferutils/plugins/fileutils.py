@@ -7,6 +7,7 @@ import re
 import logging
 import contextlib
 import ipaddress
+import socket
 import time
 import shlex
 import subprocess
@@ -15,11 +16,12 @@ from urllib.parse import urlparse
 from unicon.eal.dialogs import Statement, Dialog
 from unicon.core.errors import SubCommandFailure
 from genie.libs.filetransferutils.bases.fileutils import redact_url_credentials
+from genie.libs.filetransferutils.exceptions import TimeLimitExceededOnFileTransfer
 
 import contextlib
 
 from functools import cache
-from datetime import datetime
+from uuid import uuid4
 from urllib.parse import urlparse
 
 from cryptography import x509
@@ -36,6 +38,30 @@ except ImportError:
 
 logger = logging.getLogger(__name__)
 
+
+class FileTransferConfigurationError(RuntimeError):
+    """Raised when transfer prerequisite configuration cannot be completed."""
+
+    phase = 'prerequisite_configuration'
+
+
+def _refresh_device_state(device):
+    """Refresh and return the current state for a connected device."""
+    state_machine = getattr(device, 'state_machine', None)
+    current_state = getattr(state_machine, 'current_state', None)
+    detect_state = getattr(state_machine, 'detect_state', None)
+    spawn = getattr(device, 'spawn', None)
+    if not callable(detect_state) or spawn is None:
+        return current_state
+
+    context = getattr(device, 'context', None)
+    if context is None:
+        detect_state(spawn)
+    else:
+        detect_state(spawn, context=context)
+    return getattr(state_machine, 'current_state', None)
+
+
 # Error patterns to be caught when executing CLI on a device
 FAIL_MSG = [
     'Permission denied[^,]', 'failed to copy', 'Unable to find',
@@ -44,7 +70,8 @@ FAIL_MSG = [
     'Connection timed out', 'not found', 'No space', 'not a remote file',
     'Could not resolve', 'Invalid URI', "couldn't connect to host",
     "no such file or directory (invalid server)", ".*Cannot overwrite/delete.*",
-    "No such file or directory"
+    "No such file or directory",
+    r"(?m)^% Invalid input detected at '\^' marker\.[ \t]*\r?$"
 ]
 
 # Parent inheritance
@@ -52,6 +79,19 @@ from .. import FileUtils as FileUtilsCommonDeviceBase
 
 
 class FileUtils(FileUtilsCommonDeviceBase):
+
+    def _normalize_destination_filename(self, destination):
+        if destination:
+            # proto://server:port//filename.bin -> /filename.bin
+            # bootflash:/filename.bin -> /filename.bin
+            try:
+                p = urlparse(destination)
+                # if destination ends with a slash, assume it's a directory
+                # rather than a filename
+                if not p.path.endswith('/'):
+                    return p.path.replace('//', '/')
+            except Exception:
+                pass
 
     def send_cli_to_device(self, cli, used_server=None, invalid=None,
                            timeout_seconds=300, prompt_recovery=True,
@@ -115,18 +155,7 @@ class FileUtils(FileUtilsCommonDeviceBase):
             username = kwargs.get('username', '')
             password = kwargs.get('password', '')
 
-        destination_filename = ''
-        if destination:
-            # proto://server:port//filename.bin -> /filename.bin
-            # bootflash:/filename.bin -> /filename.bin
-            try:
-                p = urlparse(destination)
-                # if destination ends with a slash, assume it's a directory
-                # rather than a filename
-                if not p.path.endswith('/'):
-                    destination_filename = p.path.replace('//', '/')
-            except Exception:
-                pass
+        destination_filename = self._normalize_destination_filename(destination) or ''
 
         # Checking if user passed any extra invalid patterns
         if 'invalid' in kwargs:
@@ -297,22 +326,35 @@ class FileUtils(FileUtilsCommonDeviceBase):
             **temporary_route_kwargs)
 
         vrf = kwargs.get('vrf')
+        strict_binding = (device.os == 'iosxe' and bool(vrf) and bool(interface) and
+                          any(urlparse(kwargs.get(location) or '').scheme.lower() in ('http', 'https')
+                              for location in ('source', 'destination')))
         # Retrieve correct config template for this OS
         if vrf:
             copy_config = getattr(self, 'COPY_CONFIG_VRF_TEMPLATE', None)
         else:
             copy_config = getattr(self, 'COPY_CONFIG_TEMPLATE', None)
+        if strict_binding:
+            # Generic IOS XE instances also need the HTTP client binding.
+            copy_config = ['ip http client source-interface {interface}']
 
         if not (interface and copy_config):
             copy_config = None
 
-        config_restore = None
-        if copy_config:
-            try:
+        config_restore = []
+        configuration_started = False
+        configuration_failed = False
+        configuration_complete = False
+
+        try:
+            if copy_config:
                 config_send = []
                 config_restore = []
                 for each_config in copy_config:
-                    cfg_include = each_config.split('{', 1)[0].strip()
+                    config_line = each_config.split('{', 1)[0].strip()
+                    is_negative = config_line.startswith('no ')
+                    cfg_include = (config_line[3:].strip()
+                                   if is_negative else config_line)
                     if interface:
                         each_config = each_config.format(vrf=vrf,
                                                          interface=interface,
@@ -323,10 +365,33 @@ class FileUtils(FileUtilsCommonDeviceBase):
                                     '',
                                     output,
                                     flags=re.S)
-                    running_configs = [line.strip() for line in output.splitlines()
-                                       if (line.strip() == cfg_include or
-                                           line.strip().startswith(
-                                               cfg_include + ' '))]
+                    running_lines = [line.strip() for line in output.splitlines()
+                                     if line.strip()]
+                    if is_negative:
+                        negative_configs = [
+                            line for line in running_lines
+                            if (line == config_line or
+                                line.startswith(config_line + ' '))]
+                        positive_configs = [
+                            line for line in running_lines
+                            if (line == cfg_include or
+                                line.startswith(cfg_include + ' '))]
+
+                        # A negative prerequisite is already satisfied when
+                        # its negative form is configured or no positive form
+                        # is present. Only remove and restore an active
+                        # positive variant.
+                        if negative_configs or not positive_configs:
+                            continue
+
+                        config_send.append(each_config)
+                        config_restore.extend(positive_configs)
+                        continue
+
+                    running_configs = [
+                        line for line in running_lines
+                        if (line == cfg_include or
+                            line.startswith(cfg_include + ' '))]
                     if each_config.strip() not in running_configs:
                         # prepare configure config and restore config
                         config_send.append(each_config)
@@ -342,30 +407,90 @@ class FileUtils(FileUtilsCommonDeviceBase):
                         else:
                             config_restore.append('no ' + each_config)
                 if config_send:
+                    # A configure timeout can happen after the device has
+                    # committed the transaction while the connection is
+                    # still in config mode.  Do not allow a transfer to run
+                    # unless configure completed successfully.
+                    configuration_started = True
                     device.configure(config_send)
-            except Exception:
-                logger.warning(
-                    'Failed to apply configuration on %s' % str(device),
-                    exc_info=True)
-                config_restore = None
+                    current_state = getattr(
+                        getattr(device, 'state_machine', None),
+                        'current_state', None)
+                    if current_state not in (None, 'enable'):
+                        raise RuntimeError(
+                            'Device is not in enable mode after file transfer '
+                            'configuration: {}'.format(current_state))
 
-        try:
+            configuration_complete = True
             # Inside context manager
             yield
 
+        except Exception as exc:
+            if configuration_complete:
+                # Preserve the original exception raised by the copy body.
+                raise
+
+            configuration_failed = True
+            logger.warning(
+                'Failed to apply file transfer configuration on %s; '
+                'transfer was not attempted' % str(device),
+                exc_info=True)
+            raise FileTransferConfigurationError(
+                'File transfer prerequisite configuration failed; '
+                'transfer was not attempted: {}'.format(exc)) from exc
+
         finally:
             try:
-                if config_restore:
-                    try:
-                        device.configure(config_restore)
-                        # If specified, wait for a period of time after
-                        # restoring configuration to let it settle
-                        wait_time = kwargs.get('wait_after_restore', 1)
-                        time.sleep(wait_time)
-                    except Exception:
-                        logger.warning(
-                            'Failed to restore configuration on %s'
-                            % str(device), exc_info=True)
+                if config_restore and configuration_started:
+                    restore_configuration = True
+                    if configuration_failed:
+                        try:
+                            current_state = getattr(
+                                getattr(device, 'state_machine', None),
+                                'current_state', None)
+                            if current_state != 'enable':
+                                # ``end`` intentionally changes the connection
+                                # state from config to enable. Allow that state
+                                # change so Unicon does not reject the command
+                                # after the device has already reached enable.
+                                device.execute('end', allow_state_change=True)
+                            detected_state = _refresh_device_state(device)
+                            logger.info(
+                                'File transfer configuration recovery for %s: '
+                                'cached state before recovery=%s, detected '
+                                'state after recovery=%s',
+                                str(device), current_state, detected_state)
+                            current_state = detected_state
+                            if current_state not in (None, 'enable'):
+                                logger.warning(
+                                    'Unable to recover %s to enable mode; '
+                                    'temporary file transfer configuration '
+                                    'not restored', str(device))
+                                restore_configuration = False
+                        except Exception:
+                            logger.warning(
+                                'Failed to recover %s to enable mode; '
+                                'temporary '
+                                'file transfer configuration was not restored',
+                                str(device), exc_info=True)
+                            restore_configuration = False
+                    if not restore_configuration and strict_binding:
+                        raise FileTransferConfigurationError(
+                            'Unable to restore HTTP/S source-interface configuration; '
+                            'device did not recover to enable mode')
+                    if restore_configuration:
+                        try:
+                            device.configure(config_restore)
+                            # If specified, wait for a period of time after
+                            # restoring configuration to let it settle
+                            wait_time = kwargs.get('wait_after_restore', 1)
+                            time.sleep(wait_time)
+                        except Exception:
+                            if strict_binding:
+                                raise
+                            logger.warning(
+                                'Failed to restore configuration on %s'
+                                % str(device), exc_info=True)
             finally:
                 if temporary_route:
                     self._remove_temporary_transfer_route(
@@ -401,6 +526,18 @@ class FileUtils(FileUtilsCommonDeviceBase):
             return self.is_valid_ip_cache(ip, device, vrf)
         else:
             return self.is_valid_ip_no_cache(ip, device, vrf)
+
+    def _get_certificate_address(self, hostname):
+        """Resolve legacy aliases, stopping at a recorded automation endpoint."""
+        certificate_addresses = getattr(self, '_certificate_addresses', {})
+        address = hostname
+        visited = set()
+        while address not in certificate_addresses and self.url_mapping.get(address):
+            if address in visited:
+                raise ValueError('Cyclic certificate address mapping for {}'.format(hostname))
+            visited.add(address)
+            address = self.url_mapping[address]
+        return certificate_addresses.get(address, address)
 
     def _resolve_server_route_url(self, url, device=None):
         """Rewrite URL hostname using server route lookup.
@@ -467,7 +604,10 @@ class FileUtils(FileUtilsCommonDeviceBase):
         # the hostname (validate_and_update_url replaces IP with CN).
         lookup_hostname = parsed.hostname
         if hasattr(self, 'url_mapping'):
-            lookup_hostname = self.url_mapping.get(parsed.hostname, parsed.hostname)
+            if parsed.scheme.lower() == 'https':
+                lookup_hostname = self._get_certificate_address(parsed.hostname)
+            else:
+                lookup_hostname = self.url_mapping.get(parsed.hostname, parsed.hostname)
         try:
             resolved_ip = dev.api.find_server_ip_for_device_ip(
                 device_ip, servers, server_hostname=lookup_hostname)
@@ -521,35 +661,18 @@ class FileUtils(FileUtilsCommonDeviceBase):
                         parsed.hostname, resolved_ip, device_ip)
             url = url.replace(parsed.hostname, resolved_ip, 1)
 
-        # Update url_mapping for HTTPS support.  Two things must be correct:
-        #
-        # (a) get_certificate_details(route_ip) must redirect to the
-        #     *original server IP* (automation-reachable) for cert fetch.
-        #     The original_hostname here may be the CN (set by
-        #     HTTPFileUtilsBase.validate_and_update_url) which itself
-        #     maps to the original server IP.  So we chain:
-        #       route_ip → original server IP  (skip the CN in between)
-        #
-        # (b) file_transfer_config's  ip_host  command must map:
-        #       cn → route_ip   (the device-reachable address)
-        #
-        # Before rewrite url_mapping may contain:
-        #   { cn: original_server_ip }         (from validate_and_update_url)
-        # After rewrite we need:
-        #   { route_ip: original_server_ip,    (a) cert fetch
-        #     cn: route_ip }                   (b) ip host
         if hasattr(self, 'url_mapping'):
-            # Idempotency guard: only set route_ip → original_server_ip once.
-            # A second resolve would see CN → route_ip (from a prior update)
-            # and incorrectly write route_ip → route_ip, corrupting the chain.
-            if resolved_ip not in self.url_mapping:
-                actual_server_ip = original_hostname
-                if original_hostname in self.url_mapping:
-                    actual_server_ip = self.url_mapping[original_hostname]
-                # (a) route_ip → actual server IP for cert fetch
-                self.url_mapping[resolved_ip] = actual_server_ip
-            # (b) CN (original_hostname) → route_ip for ip host
-            if original_hostname in self.url_mapping:
+            https = parsed.scheme.lower() == 'https'
+            if https:
+                # Keep automation endpoints separate from device-facing host entries.
+                if not hasattr(self, '_certificate_addresses'):
+                    self._certificate_addresses = {}
+                self._certificate_addresses[original_hostname] = lookup_hostname
+                self._certificate_addresses[resolved_ip] = lookup_hostname
+            # Retain legacy reverse aliases without creating name/route-IP cycles.
+            if resolved_ip not in self.url_mapping and (not https or lookup_hostname != original_hostname):
+                self.url_mapping[resolved_ip] = lookup_hostname
+            if https or original_hostname in self.url_mapping:
                 self.url_mapping[original_hostname] = resolved_ip
 
         return url
@@ -576,13 +699,21 @@ class FileUtils(FileUtilsCommonDeviceBase):
 
             Returns
             -------
-                `None`
+                `str` or `dict`
+                    Device command output by default. When ``return_result``
+                    is passed as ``True``, a dictionary containing the legacy
+                    output and resolved destination is returned.
 
             Raises
             ------
+                TimeLimitExceededOnFileTransfer
+                    The device CLI copy command exceeded ``timeout_seconds``.
+                    The error identifies the credential-redacted command,
+                    configured timeout, and elapsed time.
                 Exception
                     When a device object is not present or device execution encountered
-                    an unexpected behavior.
+                    an unexpected behavior. Other copy failures keep their
+                    original exception type.
 
             Examples
             --------
@@ -611,8 +742,27 @@ class FileUtils(FileUtilsCommonDeviceBase):
                 ...     timeout_seconds='300', device=device)
         """
 
-        with self.file_transfer_config(used_server, interface=interface, **kwargs, 
-                                       source=source, destination=destination):
+        return_result = kwargs.pop('return_result', False)
+        device = kwargs.get('device') or getattr(self, 'device', None)
+
+        def result(output, resolved_destination):
+            if not return_result:
+                return output
+            return {
+                'status': 'indeterminate',
+                'verified': False,
+                'requested_destination': redact_url_credentials(destination),
+                'resolved_destination': redact_url_credentials(
+                    resolved_destination),
+                'bytes_copied': None,
+                'source_size': None,
+                'destination_size': None,
+                'output': redact_url_credentials(output),
+                'error': None,
+            }
+
+        def execute_copy(cmd, destination):
+            start_time = time.monotonic()
             try:
                 return self.send_cli_to_device(
                     cli=cmd,
@@ -621,17 +771,37 @@ class FileUtils(FileUtilsCommonDeviceBase):
                     destination=destination,
                     **kwargs)
             except Exception as e:
-                error_str = str(e)
+                elapsed_time = time.monotonic() - start_time
+                display_cmd = redact_url_credentials(cmd.replace('\r', ' ').replace('\n', ' '))
+                # SCP/SFTP command operands can contain unescaped credentials.
+                if display_cmd.lstrip().startswith(('scp ', 'sftp ')) or '://' not in display_cmd:
+                    display_cmd = re.sub(r'(?<=\s).*@', '****@', display_cmd)
+                display_cmd = re.sub(r'[?#]\S+', '', display_cmd)
+                device_name = getattr(device, 'name', 'unknown')
+                if any(isinstance(error, (TimeoutError, TimeLimitExceededOnFileTransfer))
+                       for error in (e,) + e.args):
+                    error_str = (
+                        "File copy command '{}' on device '{}' timed out after "
+                        "{:.1f} seconds (configured timeout: {} seconds)"
+                        .format(display_cmd, device_name, elapsed_time,
+                                timeout_seconds))
+                    logger.error(error_str)
+                    raise TimeLimitExceededOnFileTransfer(error_str) from None
+                logger.error(
+                    "File copy command '%s' on device '%s' failed after "
+                    "%.1f seconds (configured timeout: %s seconds, error: %s)",
+                    display_cmd, device_name, elapsed_time, timeout_seconds,
+                    type(e).__name__)
+                raise
 
-                # Retry with HTTP if HTTPS fails
-                if "https" in cmd:
-                    logger.warning("HTTPS transfer failed, retrying with HTTP")
-                    return self.send_cli_to_device(
-                        cli=cmd.replace("https", "http"),
-                        timeout_seconds=timeout_seconds,
-                        used_server=used_server,
-                        destination=destination,
-                        **kwargs)
+        with self.file_transfer_config(
+                used_server, interface=interface, **kwargs,
+                source=source, destination=destination):
+            try:
+                output = execute_copy(cmd, destination)
+                return result(output, destination)
+            except Exception as e:
+                error_str = str(e)
 
                 # Retry with timestamp appended filename if permission denied to overwrite
                 if "Permission denied" in error_str and "Cannot overwrite existing file" in error_str:
@@ -674,13 +844,9 @@ class FileUtils(FileUtilsCommonDeviceBase):
                     # Update cmd with new destination
                     new_cmd = cmd.replace(destination, new_destination)
 
-                    logger.warning(f"Permission denied to overwrite, retrying with new filename: {new_destination}")
-                    return self.send_cli_to_device(
-                        cli=new_cmd,
-                        timeout_seconds=timeout_seconds,
-                        used_server=used_server,
-                        destination=new_destination,
-                        **kwargs)
+                    logger.warning("Permission denied to overwrite, retrying with new filename")
+                    output = execute_copy(new_cmd, new_destination)
+                    return result(output, new_destination)
 
                 raise e
 
@@ -1101,15 +1267,17 @@ class HTTPFileUtilsBase(FileUtilsCommonDeviceBase):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.url_mapping = {}
+        self._certificate_addresses = {}
 
     @cache
     def get_certificate_details(self, device, hostname, port):
         """Retrieve SSL/TLS certificate details from a server.
         This method connects to a server at the specified hostname and port to retrieve
-        its SSL/TLS certificate in PEM format and extract the Common Name (CN) from the
-        certificate's subject field.
-        If a URL mapping exists for the provided hostname, the method will recursively
-        call itself with the mapped hostname instead.
+        its SSL/TLS certificate in PEM format and select a TLS identity. An exact,
+        case-insensitive DNS SAN match preserves the requested hostname; otherwise
+        the certificate Common Name (CN) is used for legacy IP/generated-server URLs.
+        Recorded automation endpoints or legacy URL aliases select the fetch address,
+        independently of the requested identity and device-facing route.
 
         Args:
             device: The device object that provides the API interface for certificate retrieval.
@@ -1119,22 +1287,27 @@ class HTTPFileUtilsBase(FileUtilsCommonDeviceBase):
         Returns:
             tuple: A tuple containing:
                 - cert (str): The PEM-encoded certificate string.
-                - cn (str): The Common Name (CN) extracted from the certificate's subject.
+                - identity (str): The matching requested DNS hostname or legacy CN.
 
         Raises:
             Exception: May raise exceptions related to network connectivity, certificate
-                parsing, or if the certificate doesn't contain a Common Name field.
+                parsing, or if neither a matching DNS SAN nor a CN is available.
         """
-        if self.url_mapping.get(hostname):
-            hostname = self.url_mapping.get(hostname)
-            return self.get_certificate_details(device, hostname, port)
-        cert = device.api.get_server_certificate_pem(hostname, port).strip()
+        address = self._get_certificate_address(hostname)
+        cert = device.api.get_server_certificate_pem(address, port).strip()
 
-        # Extract CN from certificate
         x_509_cert = x509.load_pem_x509_certificate(cert.encode(), default_backend())
-        cn = x_509_cert.subject.get_attributes_for_oid(x509.oid.NameOID.COMMON_NAME)[0].value
-
-        return cert, cn
+        try:
+            dns_names = x_509_cert.extensions.get_extension_for_class(
+                x509.SubjectAlternativeName).value.get_values_for_type(x509.DNSName)
+        except x509.ExtensionNotFound:
+            dns_names = ()
+        if any(name.lower() == hostname.lower() for name in dns_names):
+            return cert, hostname
+        common_names = x_509_cert.subject.get_attributes_for_oid(x509.oid.NameOID.COMMON_NAME)
+        if not common_names:
+            raise ValueError('Certificate has no matching DNS SAN or Common Name for {}'.format(hostname))
+        return cert, common_names[0].value
 
     @contextlib.contextmanager
     def file_transfer_config(self, server=None, interface=None, **kwargs):
@@ -1159,12 +1332,11 @@ class HTTPFileUtilsBase(FileUtilsCommonDeviceBase):
             AttributeError: If device object is not provided or cannot be found
 
         Notes:
-            - Sets the device clock to current time
             - For HTTPS URLs, retrieves server certificates and configures trustpoints
-            - Configures DNS host entries for certificate common names
-            - Automatically cleans up all configurations in the finally block
-            - Uses temporary trustpoint named "pyats_temp_trustpoint"
-            - Supports VRF-aware configurations through device.management.vrf
+            - Configures literal-IP host entries for selected certificate identities
+            - Automatically cleans up only transfer-owned configurations
+            - Uses unique temporary trustpoint names
+            - Uses the explicit transfer VRF, falling back to device.management.vrf
         """
         
         # Get device object
@@ -1176,33 +1348,8 @@ class HTTPFileUtilsBase(FileUtilsCommonDeviceBase):
         # device might be a connection, get actual device
         device = device.device
 
-        # Optionally install a temporary route towards the transfer
-        # endpoint (no-op unless supported by the OS plugin). It is removed
-        # again during cleanup below.
-        temporary_route_kwargs = dict(kwargs)
-        temporary_route_kwargs['device'] = device
-        temporary_route_kwargs['interface'] = interface
-        temporary_route = self._ensure_temporary_transfer_route(
-            **temporary_route_kwargs)
-
-        # Track what the HTTPS setup below actually configured, so the
-        # cleanup block only removes what exists. These stay None when no
-        # HTTPS endpoint is involved, or when setup raises part-way
-        # through.
-        cn = None
-        hostname = None
-        mgmt = {}
-        trustpoint_configured = False
-
-        # Everything from here on must be unwound by the cleanup block, so
-        # it all lives inside the try. A failure while setting up the clock,
-        # certificate, DNS host entry, or trustpoint would otherwise leave
-        # the temporary route (and any partial config) behind on the device.
-        try:
-            # Get current time in format 'hh:mm:ss d MMM'
-            current_time = datetime.now().strftime('%H:%M:%S %-d %b %Y').lower()
-            device.execute('clock set {}'.format(current_time))
-
+        with super().file_transfer_config(server, interface=interface, **kwargs), \
+                contextlib.ExitStack() as cleanup:
             # Need the source URL to extract hostname and port
             source = kwargs.get('source')
             destination = kwargs.get('destination')
@@ -1217,46 +1364,67 @@ class HTTPFileUtilsBase(FileUtilsCommonDeviceBase):
                 cert, cn = self.get_certificate_details(device, hostname, port)
 
                 mgmt = getattr(device, 'management', {})
+                address = self.url_mapping.get(cn, hostname)
+                try:
+                    address = ipaddress.ip_address(address)
+                except ValueError:
+                    try:
+                        address = ipaddress.ip_address(socket.getaddrinfo(
+                            address, port, type=socket.SOCK_STREAM)[0][4][0])
+                    except (OSError, IndexError, ValueError) as exc:
+                        raise ValueError('Could not resolve HTTPS server address {}'.format(
+                            self.url_mapping.get(cn, hostname))) from exc
 
-                # Configure DNS host entry
-                device.api.configure_ip_host(
+                host_config = dict(
                     hostname=cn,
-                    ip_address=self.url_mapping.get(cn, hostname),
-                    vrf=mgmt.get('vrf')
+                    ip_address=str(address),
+                    vrf=kwargs.get('vrf', mgmt.get('vrf'))
                 )
+                vrf = host_config['vrf']
+                ipv6 = address.version == 6
+                host_type = 'ipv6 host' if ipv6 and device.os == 'iosxe' else 'ip host'
+                host_prefix = ('{} vrf {} {}'.format(host_type, vrf, cn)
+                               if vrf else '{} {}'.format(host_type, cn))
+                host_query = 'show running-config | include ^{}'.format(host_type)
+                output = device.execute(host_query)
+                existing_hosts = [line.split() for line in output.splitlines()
+                                  if line.split()[:len(host_prefix.split())]
+                                  == host_prefix.split()]
+                if existing_hosts:
+                    for entry in existing_hosts:
+                        if ipv6:
+                            entry[-1] = str(ipaddress.IPv6Address(entry[-1]))
+                    expected_host = host_prefix.split() + [host_config['ip_address']]
+                    if any(entry != expected_host for entry in existing_hosts):
+                        raise ValueError('Conflicting IP host configuration for {}'.format(cn))
+                else:
+                    # Register before applying, so partially applied config is unwound too.
+                    if ipv6 and device.os == 'iosxe':
+                        # The IPv4 APIs cannot express an IOS XE IPv6 host entry.
+                        host_command = host_prefix + ' ' + host_config['ip_address']
+                        cleanup.callback(device.configure, ['no ' + host_command])
+                        device.configure([host_command])
+                    else:
+                        cleanup.callback(device.api.unconfigure_ip_host, **host_config)
+                        device.api.configure_ip_host(**host_config)
 
                 # Configure trustpoint and PKI authenticate
+                trustpoint = 'pyats_' + uuid4().hex
+                cleanup.callback(device.api.unconfigure_trustpoint, trustpoint)
                 device.api.configure_trustpoint(
                     revoke_check="none",
-                    tp_name="pyats_temp_trustpoint",
+                    tp_name=trustpoint,
                     enrollment_option="terminal")
-                trustpoint_configured = True
-                device.api.configure_pki_authenticate_certificate(cert, "pyats_temp_trustpoint")
+                device.api.configure_pki_authenticate_certificate(cert, trustpoint)
 
             yield
-        finally:
-            try:
-                # Unconfigure trustpoint
-                if trustpoint_configured:
-                    device.api.unconfigure_trustpoint("pyats_temp_trustpoint")
-                if cn is not None:
-                    device.api.unconfigure_ip_host(
-                        hostname=cn,
-                        ip_address=self.url_mapping.get(cn, hostname),
-                        vrf=mgmt.get('vrf')
-                    )
-            finally:
-                if temporary_route:
-                    self._remove_temporary_transfer_route(
-                        device, temporary_route)
 
     def validate_and_update_url(self, url, device=None, **kwargs):
         """
-        Validates and updates a URL by replacing the hostname with the CN from the server's SSL certificate.
+        Updates an HTTPS URL using the server certificate's selected TLS identity.
         This method parses the provided URL and, if it uses HTTPS, retrieves the SSL certificate
-        from the server to extract the Common Name (CN). It then rebuilds the URL using the CN
-        instead of the original hostname, which can be useful for certificate validation scenarios.
-        The mapping between CN and original hostname is stored for later reference.
+        from the server, preserving an exact DNS SAN match or using the legacy CN.
+        When rewritten, the mapping between identity and original hostname is stored.
 
         Args:
             url (str): The URL to validate and potentially update.
@@ -1264,11 +1432,11 @@ class HTTPFileUtilsBase(FileUtilsCommonDeviceBase):
             **kwargs: Additional keyword arguments passed to certificate retrieval.
 
         Returns:
-            str: The updated URL with CN as hostname (for HTTPS), or the original URL (for non-HTTPS).
+            str: The URL with its selected TLS identity (HTTPS), or the original URL.
             
         Note:
             - Only HTTPS URLs are modified; other schemes are returned unchanged.
-            - The original hostname is stored in self.url_mapping with CN as the key.
+            - Rewritten identities map to the original hostname in self.url_mapping.
             - If no port is specified in the URL, port 443 is used by default for certificate retrieval.
         """
         
@@ -1286,6 +1454,7 @@ class HTTPFileUtilsBase(FileUtilsCommonDeviceBase):
             netloc += f":{parsed_url.port}"
         rebuilt_url = parsed_url._replace(netloc=netloc)
 
-        self.url_mapping[cn] = parsed_url.hostname
+        if cn != parsed_url.hostname:
+            self.url_mapping[cn] = parsed_url.hostname
 
         return rebuilt_url.geturl()

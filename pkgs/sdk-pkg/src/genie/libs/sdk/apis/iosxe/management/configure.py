@@ -7,6 +7,9 @@ import tempfile
 import time
 import string
 import random
+from dataclasses import dataclass, field
+from contextlib import contextmanager
+from collections.abc import Mapping
 from unicon.eal.dialogs import Statement, Dialog
 from genie.utils.timeout import Timeout
 from unicon.core.errors import SubCommandFailure
@@ -14,6 +17,66 @@ from pyats.utils.secret_strings import to_plaintext
 from pyats.topology import loader
 
 log = logging.getLogger(__name__)
+
+
+class ManagementPortError(RuntimeError):
+    """Raised when a management-service port operation cannot complete."""
+
+    def __init__(self, message, operation_error=None, rollback_errors=None):
+        super().__init__(message)
+        self.operation_error = operation_error
+        self.rollback_errors = list(rollback_errors or [])
+
+
+@dataclass
+class ManagementPortState:
+    """Snapshot and result of an IOS XE management-port transaction.
+
+    ``service_port`` is the verified listener port on the device.
+    ``effective_port`` is the port a client should use to reach that listener.
+    Endpoint snapshots and resource ownership records are opaque to callers.
+    """
+
+    service: str
+    requested_port: int
+    service_port: int
+    effective_port: int
+    abstraction: dict
+    original_service_state: dict = field(default_factory=dict)
+    endpoint_state: object = None
+    owned_resources: list = field(default_factory=list)
+    _restored: bool = field(default=False, repr=False, compare=False)
+
+    @property
+    def restored(self):
+        """Whether this transaction has already been restored."""
+        return self._restored
+
+
+def _validate_management_port(port):
+    """Return ``port`` as an integer after validating the TCP port range.
+
+    Args:
+        port (int or str): TCP port number, from 1 through 65535. Decimal
+            strings are converted to integers.
+
+    Returns:
+        int: Validated TCP port number.
+
+    Raises:
+        ValueError: If ``port`` is not an integer in the valid TCP range.
+    """
+    if isinstance(port, bool):
+        raise ValueError("port must be an integer from 1 through 65535")
+    if isinstance(port, int):
+        pass
+    elif isinstance(port, str) and port.isdecimal():
+        port = int(port)
+    else:
+        raise ValueError("port must be an integer from 1 through 65535")
+    if not 1 <= port <= 65535:
+        raise ValueError("port must be an integer from 1 through 65535")
+    return port
 
 
 def configure_management_credentials(device, credentials='default', username=None, password=None):
@@ -647,7 +710,8 @@ def configure_management_netconf(device,
                                  credentials='default',
                                  username=None,
                                  password=None,
-                                 domain_name='cisco.com'):
+                                 domain_name='cisco.com',
+                                 interface=None):
     '''
     Configure device for management via netconf.
 
@@ -657,6 +721,7 @@ def configure_management_netconf(device,
         username ('str'): username to ssh
         password ('str'): password to ssh
         domain_name ('str'): domain name to do netconf
+        interface ('str', optional): Management source interface
 
     Returns:
         None
@@ -665,10 +730,535 @@ def configure_management_netconf(device,
         credentials=credentials,
         username=username,
         password=password,
-        domain_name=domain_name)
+        domain_name=domain_name,
+        interface=interface)
 
     netconf_config = ['netconf-yang']
     device.configure(netconf_config)
+
+
+def _get_netconf_management_port_state(device):
+    """Return validated NETCONF-YANG status from the Genie parser."""
+    try:
+        parsed = device.parse('show netconf-yang status')
+    except Exception as exc:
+        raise ManagementPortError(
+            "Could not parse 'show netconf-yang status' on {}: {}".format(
+                getattr(device, 'name', device), exc
+            )
+        ) from exc
+
+    if not isinstance(parsed, Mapping):
+        raise ManagementPortError(
+            "Parser returned no NETCONF-YANG status for {}".format(
+                getattr(device, 'name', device)
+            )
+        )
+    status = str(parsed.get('status', '')).strip().lower()
+    if status != 'enabled':
+        raise ManagementPortError(
+            "NETCONF-YANG is not enabled on {} (parsed status={!r})".format(
+                getattr(device, 'name', device), parsed.get('status')
+            )
+        )
+    try:
+        ssh_port = int(parsed['ssh_port'])
+    except (KeyError, TypeError, ValueError):
+        raise ManagementPortError(
+            "Parser did not return a valid NETCONF-YANG ssh_port on {}: "
+            "{!r}".format(
+                getattr(device, 'name', device), parsed.get('ssh_port')
+            )
+        )
+    if not 1 <= ssh_port <= 65535:
+        raise ManagementPortError(
+            "Parser returned an invalid NETCONF-YANG ssh_port on {}: {}".format(
+                getattr(device, 'name', device), ssh_port
+            )
+        )
+    return {'status': status, 'ssh_port': ssh_port}
+
+
+def _connection_value(connection, key, default=None):
+    """Read a connection value from mapping or attribute-style data."""
+    if isinstance(connection, Mapping):
+        return connection.get(key, default)
+    return getattr(connection, key, default)
+
+
+def _set_connection_value(connection, key, value):
+    """Set a connection value on mapping or attribute-style data."""
+    if isinstance(connection, Mapping):
+        connection[key] = value
+    else:
+        setattr(connection, key, value)
+
+
+def _delete_connection_value(connection, key):
+    """Delete a connection value when present."""
+    if isinstance(connection, Mapping):
+        connection.pop(key, None)
+    elif hasattr(connection, key):
+        delattr(connection, key)
+
+
+def _snapshot_netconf_endpoint(connection):
+    """Capture the mutable NETCONF endpoint and per-connection tunnel data."""
+    tunnel = _connection_value(connection, 'sshtunnel')
+    return {
+        'connection': connection,
+        'port_present': (
+            'port' in connection if isinstance(connection, Mapping)
+            else hasattr(connection, 'port')
+        ),
+        'port': _connection_value(connection, 'port'),
+        'tunnel_present': (
+            'sshtunnel' in connection if isinstance(connection, Mapping)
+            else hasattr(connection, 'sshtunnel')
+        ),
+        'tunnel': dict(tunnel) if isinstance(tunnel, Mapping) else tunnel,
+        'lease': None,
+        'released_leases': set(),
+        'restored': False,
+    }
+
+
+def _has_ssh_tunnel(device, connection):
+    """Return whether this NETCONF connection is configured for tunneling."""
+    tunnel = _connection_value(connection, 'sshtunnel')
+    if _connection_value(tunnel, 'host'):
+        return True
+    connections = getattr(device, 'connections', None)
+    defaults = _connection_value(connections, 'defaults', {})
+    default_tunnel = _connection_value(defaults, 'sshtunnel')
+    return bool(_connection_value(default_tunnel, 'host'))
+
+
+def _prepare_netconf_endpoint(device, connection, endpoint_state, port):
+    """Update the client endpoint and acquire its configured SSH tunnel."""
+    _set_connection_value(connection, 'port', port)
+    if not _has_ssh_tunnel(device, connection):
+        return []
+
+    target_address = (
+        _connection_value(connection, 'ip')
+        or _connection_value(connection, 'host')
+    )
+    if not target_address:
+        raise ManagementPortError(
+            'NETCONF SSH tunnel requires an ip or host endpoint'
+        )
+
+    try:
+        from unicon.sshutils import sshtunnel
+
+        lease = sshtunnel.auto_tunnel_add(
+            device,
+            'netconf',
+            target_address=str(target_address),
+            target_port=port,
+            return_lease=True,
+        )
+    except Exception as exc:
+        raise ManagementPortError(
+            'Could not prepare NETCONF SSH tunnel to {}:{}: {}'.format(
+                target_address, port, exc
+            ),
+            operation_error=exc,
+        ) from exc
+
+    if lease is None:
+        raise ManagementPortError(
+            'Unicon did not return a NETCONF SSH tunnel lease for {}:{}'
+            .format(target_address, port)
+        )
+
+    endpoint_state['lease'] = lease
+    endpoint_state['client_endpoint'] = {
+        'host': lease.bind_address,
+        'port': lease.port,
+    }
+    return [lease] if lease.created else []
+
+
+def _restore_netconf_endpoint(device, endpoint_state, owned_resources):
+    """Restore the NETCONF endpoint and release tunnels owned by this API."""
+    if (not isinstance(endpoint_state, Mapping)
+            or endpoint_state.get('restored')):
+        return
+
+    errors = []
+    # Keep release progress on the transaction snapshot. Restoration can
+    # fail after a release succeeds, and a later retry must not release the
+    # same forwarding twice.
+    released_leases = endpoint_state.setdefault('released_leases', set())
+    for lease in reversed(owned_resources or []):
+        lease_id = id(lease)
+        if lease_id in released_leases:
+            continue
+        try:
+            from unicon.sshutils import sshtunnel
+
+            released = sshtunnel.auto_tunnel_release(
+                device, lease, missing_ok=True
+            )
+            if released:
+                released_leases.add(lease_id)
+            else:
+                errors.append(RuntimeError(
+                    'Unicon could not confirm release of NETCONF SSH tunnel '
+                    '{}:{} via {}'.format(
+                        lease.bind_address, lease.port, lease.proxy_host
+                    )
+                ))
+        except Exception as exc:
+            errors.append(exc)
+
+    if errors:
+        raise ManagementPortError(
+            'Could not release NETCONF SSH tunnel: {}'.format(
+                '; '.join(str(error) for error in errors)
+            ),
+            rollback_errors=errors,
+        )
+
+    connection = endpoint_state['connection']
+    lease = endpoint_state.get('lease')
+    if lease is not None and lease.created:
+        tunnel = _connection_value(connection, 'sshtunnel', {})
+        forwarding_id = _connection_value(tunnel, 'forwarding_id')
+        owned_id = getattr(lease, 'forwarding_id', None)
+        # Unicon can confirm that the old lease is gone after a proxy
+        # reconnect even when a subsequent consumer replaced the metadata.
+        # Restore over that replacement only after its owner disconnected it.
+        if (_connection_value(tunnel, 'connected', False)
+                and (owned_id is None or forwarding_id != owned_id)):
+            raise ManagementPortError(
+                'NETCONF SSH tunnel ownership changed during restore; '
+                'refusing to overwrite another forwarding'
+            )
+
+    if endpoint_state['port_present']:
+        _set_connection_value(connection, 'port', endpoint_state['port'])
+    else:
+        _delete_connection_value(connection, 'port')
+
+    # Unicon stores runtime tunnel details on this connection. Restore the
+    # previous block only when this API created the tunnel; reused tunnels
+    # belong to another consumer and must remain untouched.
+    if (lease is not None and lease.created
+            and id(lease) in released_leases):
+        if endpoint_state['tunnel_present']:
+            _set_connection_value(
+                connection, 'sshtunnel', endpoint_state['tunnel']
+            )
+        else:
+            _delete_connection_value(connection, 'sshtunnel')
+
+    # A later listener/QMP failure may cause this transaction to be retried.
+    # Do not reapply this snapshot over a subsequently acquired tunnel.
+    endpoint_state['restored'] = True
+
+
+def _configure_iosxe_netconf_management_port(
+        device, service, port, connection, prepare_endpoint=True):
+    """Configure the IOS XE listener and optionally prepare its endpoint.
+
+    Args:
+        device (object): pyATS device running IOS XE.
+        service (str): Management service being configured.
+        port (int): Requested listener port.
+        connection (object): pyATS connection block for the service.
+        prepare_endpoint (bool): Whether to update the client endpoint and
+            acquire its SSH tunnel after the listener is verified. Defaults
+            to True. Backends that resolve a forwarded endpoint separately
+            can defer endpoint preparation until that port is known.
+
+    Returns:
+        dict: Verified listener state, endpoint snapshot, and any owned
+            endpoint resources.
+
+    Raises:
+        ManagementPortError: If configuring or verifying the listener or
+            preparing the requested endpoint fails.
+    """
+    original = _get_netconf_management_port_state(device)
+    endpoint_state = _snapshot_netconf_endpoint(connection)
+    change_attempted = False
+    owned_resources = []
+    try:
+        if original['ssh_port'] != port:
+            change_attempted = True
+            device.configure('netconf-yang ssh port {}'.format(port))
+        observed = _get_netconf_management_port_state(device)
+        if observed['ssh_port'] != port:
+            raise ManagementPortError(
+                "IOS XE reported NETCONF-YANG ssh_port {} after requesting "
+                "{} on {}".format(
+                    observed['ssh_port'], port, getattr(device, 'name', device)
+                )
+            )
+
+        if prepare_endpoint:
+            owned_resources = _prepare_netconf_endpoint(
+                device, connection, endpoint_state, port
+            )
+    except Exception as operation_error:
+        rollback_errors = []
+        try:
+            _restore_netconf_endpoint(
+                device, endpoint_state,
+                [endpoint_state['lease']]
+                if endpoint_state.get('lease') is not None
+                and endpoint_state['lease'].created else [],
+            )
+        except Exception as exc:
+            rollback_errors.append(exc)
+        if change_attempted:
+            try:
+                device.configure(
+                    'netconf-yang ssh port {}'.format(original['ssh_port'])
+                )
+            except Exception as exc:
+                rollback_errors.append(exc)
+
+            try:
+                restored = _get_netconf_management_port_state(device)
+                if restored['ssh_port'] != original['ssh_port']:
+                    raise ManagementPortError(
+                        "Rollback reported ssh_port {}, expected {}".format(
+                            restored['ssh_port'], original['ssh_port']
+                        )
+                    )
+            except Exception as exc:
+                rollback_errors.append(exc)
+        message = "Failed to configure NETCONF-YANG port {} on {}: {}".format(
+            port, getattr(device, 'name', device), operation_error
+        )
+        if rollback_errors:
+            message += "; rollback to port {} also failed: {}".format(
+                original['ssh_port'], '; '.join(
+                    str(error) for error in rollback_errors
+                )
+            )
+        raise ManagementPortError(
+            message,
+            operation_error=operation_error,
+            rollback_errors=rollback_errors,
+        ) from operation_error
+
+    return {
+        'service_port': port,
+        'effective_port': port,
+        'original_service_state': original,
+        'endpoint_state': endpoint_state,
+        'owned_resources': owned_resources,
+    }
+
+
+def _restore_iosxe_netconf_management_port(
+        device, state, restore_endpoint=True):
+    """Restore and verify the original IOS XE NETCONF-YANG SSH port.
+
+    Args:
+        device (object): pyATS device running IOS XE.
+        state (object): Snapshot containing the original listener and
+            endpoint state.
+        restore_endpoint (bool): Whether to restore the client endpoint and
+            release owned tunnel resources. Defaults to True. A backend that
+            coordinates endpoint, forwarding, and listener rollback in a
+            different order can restore the endpoint separately.
+
+    Raises:
+        ManagementPortError: If the original listener or endpoint cannot be
+            restored and verified.
+    """
+    original = state.original_service_state
+    if not isinstance(original, Mapping) or 'ssh_port' not in original:
+        raise ManagementPortError(
+            "State has no original NETCONF-YANG port snapshot"
+        )
+    original_port = int(original['ssh_port'])
+    restore_errors = []
+    try:
+        current = _get_netconf_management_port_state(device)
+    except Exception:
+        # The snapshot contains the known-good original port, so attempt the
+        # restore command even when status parsing is temporarily unavailable.
+        current = None
+    if current is None or current['ssh_port'] != original_port:
+        try:
+            device.configure(
+                'netconf-yang ssh port {}'.format(original_port)
+            )
+        except Exception as exc:
+            restore_errors.append(exc)
+
+    try:
+        restored = _get_netconf_management_port_state(device)
+        if restored['ssh_port'] != original_port:
+            raise ManagementPortError(
+                "Failed to restore NETCONF-YANG ssh_port on {}: got {}, "
+                "expected {}".format(
+                    getattr(device, 'name', device),
+                    restored['ssh_port'],
+                    original_port,
+                )
+            )
+    except Exception as exc:
+        restore_errors.append(exc)
+
+    if restore_endpoint:
+        try:
+            _restore_netconf_endpoint(
+                device, state.endpoint_state, state.owned_resources
+            )
+        except Exception as exc:
+            restore_errors.append(exc)
+
+    if restore_errors:
+        raise ManagementPortError(
+            'Failed to restore NETCONF management state on {}: {}'.format(
+                getattr(device, 'name', device),
+                '; '.join(str(error) for error in restore_errors),
+            ),
+            operation_error=restore_errors[0],
+            rollback_errors=restore_errors[1:],
+        ) from restore_errors[0]
+
+
+def configure_management_port(device, service, port):
+    """Configure an IOS XE management-service port and verify its listener.
+
+    ``device.api`` selects this implementation from the device's abstraction
+    Use ``state.service_port`` for the verified device listener port and
+    ``state.effective_port`` as the remote target port supplied to the NETCONF
+    connector. With an SSH tunnel, the connector uses the tunnel lease's local
+    address and port for the session; ``effective_port`` is not that local
+    tunnel port. For example::
+
+        with management_port(device, 'netconf', port) as state:
+            device.connect(alias='netconf_dynamic', via='netconf',
+                           port=state.effective_port)
+
+    Args:
+        device (object): pyATS device running IOS XE.
+        service (str): Management service to configure. IOS XE currently
+            supports ``'netconf'`` for this API.
+        port (int or str): Requested listener port, from 1 through 65535.
+            Decimal strings are converted to integers.
+
+    Returns:
+        ManagementPortState: Verified listener and endpoint ports, with the
+            original service state required for restoration.
+
+    Raises:
+        ValueError: If ``port`` is invalid.
+        ManagementPortError: If the service is unsupported, the listener or
+            client endpoint cannot be configured and verified, or an owned
+            SSH tunnel cannot be released during restoration.
+    """
+    service = str(service).lower() if service is not None else ''
+    if service != 'netconf':
+        raise ManagementPortError(
+            "IOS XE management port service {!r} is unsupported".format(
+                service
+            )
+        )
+    port = _validate_management_port(port)
+    connections = getattr(device, 'connections', None) or {}
+    connection = (
+        connections.get(service, {})
+        if hasattr(connections, 'get') else {}
+    )
+    result = _configure_iosxe_netconf_management_port(
+        device, service, port, connection
+    )
+    return ManagementPortState(
+        service=service,
+        requested_port=port,
+        service_port=result['service_port'],
+        effective_port=result['effective_port'],
+        abstraction={
+            'os': getattr(device, 'os', None),
+            'type': getattr(device, 'type', None),
+        },
+        original_service_state=result['original_service_state'],
+        endpoint_state=result.get('endpoint_state'),
+        owned_resources=result.get('owned_resources', []),
+    )
+
+
+def restore_management_port(device, state):
+    """Restore IOS XE service state captured by configuration.
+
+    Args:
+        device (object): pyATS device whose management service was changed.
+        state (ManagementPortState): State returned by
+            :func:`configure_management_port`.
+
+    Returns:
+        bool: ``True`` when restoration ran, or ``False`` if already restored.
+
+    Raises:
+        TypeError: If ``state`` is not a :class:`ManagementPortState`.
+        ManagementPortError: If the service state cannot be restored or
+            verified.
+    """
+    if not isinstance(state, ManagementPortState):
+        raise TypeError('state must be a ManagementPortState')
+    if state.restored:
+        return False
+    if state.service != 'netconf':
+        raise ManagementPortError(
+            "IOS XE management port service {!r} is unsupported".format(
+                state.service
+            )
+        )
+    _restore_iosxe_netconf_management_port(device, state)
+    state._restored = True
+    return True
+
+
+@contextmanager
+def management_port(device, service, port):
+    """Context manager that temporarily configures a management port and
+    restores it on exit.
+
+    Use it with ``with``; it yields the configured ``ManagementPortState``.
+    Configuration and restoration dispatch through ``device.api`` so the
+    device abstraction selects the matching backend. For example::
+
+        with management_port(device, 'netconf', 8830) as state:
+            device.connect(alias='netconf_dynamic', via='netconf',
+                           port=state.effective_port)
+
+    Args:
+        device (object): pyATS device to configure.
+        service (str): Management service name, such as ``'netconf'``.
+        port (int or str): Requested listener port, from 1 through 65535.
+
+    Yields:
+        ManagementPortState: Configured service and effective endpoint ports.
+
+    Raises:
+        Exception: Configuration errors and errors from the context body
+            propagate. A restoration error during body exception handling is
+            logged and suppressed to preserve the body exception.
+    """
+    state = device.api.configure_management_port(service, port)
+    try:
+        yield state
+    except BaseException:
+        try:
+            device.api.restore_management_port(state)
+        except Exception:
+            log.exception(
+                'Failed to restore management port while handling an error'
+            )
+        raise
+    else:
+        device.api.restore_management_port(state)
 
 
 def configure_management_restconf(device,
@@ -709,13 +1299,18 @@ def configure_management_restconf(device,
 
 
 def configure_management_protocols(device,
-                                   protocols=None):
+                                   protocols=None,
+                                   source_interface=None):
     '''
     Configure the device management protocols.
 
     Args:
         device ('obj'):  device object
         protocols ('list', optional): [list of protocols]
+        source_interface (str, optional): Layer 3 interface whose IP address
+            the supported management protocols use as their source. For
+            switched management this is the SVI that owns the IP. An explicit
+            interface supplied for a protocol takes precedence.
 
     Returns:
         None
@@ -736,21 +1331,30 @@ def configure_management_protocols(device,
 
     protocols = protocols or management.get('protocols', [])
 
+    source_arguments = {
+        'ssh': 'interface',
+        'netconf': 'interface',
+        'http': 'source_interface',
+        'tftp': 'source_interface',
+        'ntp': 'source_interface',
+        'restconf': 'source_interface',
+    }
     for proto in protocols:
-        if isinstance(proto, str):
-            if hasattr(device.api, f'configure_management_{proto}'):
-                func = getattr(device.api, f'configure_management_{proto}')
-                func()
-            else:
-                log.warning(f'Protocol {proto} does not have a configure API, ignoring')
+        entries = {proto: {}} if isinstance(proto, str) else proto
+        if not isinstance(entries, dict):
+            continue
 
-        elif isinstance(proto, dict):
-            for protocol, kwargs in proto.items():
-                if hasattr(device.api, f'configure_management_{protocol}'):
-                    func = getattr(device.api, f'configure_management_{protocol}')
-                    func(**kwargs)
-                else:
-                    log.warning(f'Protocol {protocol} does not have a configure API, ignoring')
+        for protocol, arguments in entries.items():
+            configure = getattr(device.api, f'configure_management_{protocol}', None)
+            if configure is None:
+                log.warning(f'Protocol {protocol} does not have a configure API, ignoring')
+                continue
+
+            source_argument = source_arguments.get(protocol)
+            kwargs = dict(arguments)
+            if source_interface and source_argument and not kwargs.get(source_argument):
+                kwargs[source_argument] = source_interface
+            configure(**kwargs)
 
 
 def configure_management_master_key(device, key_length=8):
@@ -816,6 +1420,71 @@ def configure_management_master_key(device, key_length=8):
     return True
 
 
+def get_management_interface_settings_from_testbed(
+    device, interface=None, physical_interface=None, switchport=None, vlan=None, **kwargs,
+):
+    """Resolve management interface settings from the testbed and overrides.
+
+    For legacy switched management, the interface field can name the
+    physical port. Use the VLAN ID to derive the Layer 3 interface.
+
+    Args:
+        device: Device with optional testbed management settings.
+        interface (str, optional): Layer 3 interface or legacy switchport.
+        physical_interface (str, optional): Physical management port.
+        switchport (str, optional): Port mode, either access, trunk, or no.
+        vlan (int or str, optional): Access or trunk VLAN ID.
+        **kwargs: Additional management settings.
+
+    Returns:
+        dict: The logical interface, physical interface, switchport mode,
+            and VLAN ID. The VLAN ID is an integer for access or trunk mode.
+
+    Raises:
+        ValueError: The switchport mode is invalid, switched management has
+            a missing or invalid VLAN or physical port, the SVI disagrees
+            with the VLAN, or the interface fields disagree about the
+            physical port. Also raised if a routed switchport names an SVI.
+    """
+    management = getattr(device, 'management', {})
+    interface = interface or management.get('interface')
+    physical_interface = physical_interface or management.get('physical_interface')
+    switchport = switchport or management.get('switchport')
+    vlan = management.get('vlan') if vlan is None else vlan
+
+    svi = re.fullmatch(r'Vlan\s*(\d+)', interface or '', re.IGNORECASE)
+    if not svi:
+        physical_interface = physical_interface or interface
+
+    if switchport not in (None, 'no', 'access', 'trunk'):
+        raise ValueError("Invalid switchport mode. Expected 'access', 'trunk', or 'no'.")
+
+    if switchport in ('access', 'trunk'):
+        if vlan is None:
+            raise ValueError("VLAN ID must be specified when switchport is configured as access or trunk")
+        if not str(vlan).isdecimal() or not 1 <= int(vlan) <= 4094:
+            raise ValueError("Management VLAN ID must be between 1 and 4094")
+        if svi and int(svi.group(1)) != int(vlan):
+            raise ValueError(f"Management interface {interface} does not match VLAN {vlan}")
+        if not physical_interface or re.fullmatch(r'Vlan\s*\d+', physical_interface, re.IGNORECASE):
+            raise ValueError("A physical management port is required for switched management")
+        if not svi and interface and interface != physical_interface:
+            raise ValueError("Management interface and physical interface must name the same switchport")
+        vlan = int(vlan)
+        interface = f'Vlan{vlan}'
+    elif switchport == 'no':
+        if svi or (interface and physical_interface and interface != physical_interface):
+            raise ValueError("Routed switchport management requires the same Layer 3 and physical interface")
+        interface = interface or physical_interface
+
+    return {
+        'interface': interface,
+        'physical_interface': physical_interface,
+        'switchport': switchport,
+        'vlan': vlan,
+    }
+
+
 def configure_management(device,
                          address=None,
                          gateway=None,
@@ -828,7 +1497,8 @@ def configure_management(device,
                          alias_as_hostname=False,
                          switchport=None,
                          vlan=None,
-                         media_type=None
+                         media_type=None,
+                         physical_interface=None
                          ):
     ''' Configure management connectivity on the device.
 
@@ -839,7 +1509,8 @@ def configure_management(device,
 
         device:
             management:
-                interface: (str) Management interface to use
+                interface: (str) Layer 3 management interface
+                physical_interface: (str) Port connected to the management network
                 vrf: (str) VRF to use for management interface
                 protocols: [list of protocols]
                 address ('dict'):  Address(es) to configure on the device (syntax: address/mask) (optional)
@@ -871,7 +1542,8 @@ def configure_management(device,
             ipv4 ('str') or ('list'): ipv4 gateway address
             ipv6 ('str') or ('list'): ipv6 gateway address
         vrf: (str, optional) VRF to use for management interface
-        interface: (str, optional) Management interface to use
+        interface: (str, optional) Layer 3 management interface
+        physical_interface: (str, optional) Port connected to the management network
         routes: ('dict', optional)
            ipv4 (list of 'dict'): ipv4 routes
               - subnet: (str) subnet including mask
@@ -894,11 +1566,16 @@ def configure_management(device,
 
     address = address or management.get('address')
     gateway = gateway or management.get('gateway')
-    interface = interface or management.get('interface')
     routes = routes or management.get('routes')
     vrf = vrf or management.get('vrf')
-    switchport = switchport or management.get('switchport')
-    vlan = vlan or management.get('vlan')
+    interface_settings = get_management_interface_settings_from_testbed(
+        device, interface=interface, physical_interface=physical_interface,
+        switchport=switchport, vlan=vlan,
+    )
+    interface = interface_settings['interface']
+    physical_interface = interface_settings['physical_interface']
+    switchport = interface_settings['switchport']
+    vlan = interface_settings['vlan']
     media_type = media_type or management.get('media_type')
 
     # Master key must be configured before any other configuration
@@ -929,40 +1606,31 @@ def configure_management(device,
                 dhcp_timeout=dhcp_timeout)
     else:
         # Configure IP on vlan interface & add vlan to interface
-        if not vlan:
-            raise Exception(
-                "VLAN ID must be specified "
-                "when switchport is configured as access or trunk"
-            )
         device.api.configure_management_ip(
-            interface=f"Vlan{vlan}",
+            interface=interface,
             address=address,
             vrf=vrf,
             dhcp_timeout=dhcp_timeout
         )
         if switchport == "trunk":
             device.api.configure_interface_switchport_trunk(
-                interfaces=[interface],
+                interfaces=[physical_interface],
                 vlan_id=vlan,
                 oper="add"
             )
-        elif switchport == "access":
+        else:
             device.api.configure_interface_switchport_access_vlan(
-                interface=interface,
+                interface=physical_interface,
                 vlan=vlan,
                 mode="access"
             )
-        else:
-            raise Exception(
-                "Invalid switchport mode. Expected 'access', 'trunk', or 'no'."
-            )
         # Enabling the SVI does not enable the physical switchport.
-        device.api.unshut_interface(interface=interface)
+        device.api.unshut_interface(interface=physical_interface)
 
     # Configure media-type on dual-media management ports
-    if media_type and interface:
+    if media_type and physical_interface:
         device.api.configure_dual_port_interface_media_type(
-            interface=interface,
+            interface=physical_interface,
             media_type=media_type,
         )
 
@@ -975,7 +1643,7 @@ def configure_management(device,
         vrf=vrf)
 
     device.api.configure_management_protocols(
-        protocols=protocols
+        protocols=protocols, source_interface=interface
     )
 
 

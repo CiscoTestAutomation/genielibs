@@ -217,3 +217,38 @@ def unconfigure_telemetry_ietf_subscription(device, sub_id):
         raise SubCommandFailure(
             f"Could not unconfigure telemetry ietf subscription on {device}. Error: \n{e}"
         )
+
+def configure_netconf_yang_feature_candidate_datastore(device):
+    """ pae
+        Args:
+            device (`obj`): Device object
+        Returns:
+            None
+        Raises:
+            SubCommandFailure : Failed configuring device
+    """
+    try:
+        device.configure('netconf-yang feature candidate-datastore')
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            "Could not enable netconf-yang feature candidate-datastore on {device}. Error:\n{error}"
+            .format(device=device, error=e)
+        )
+
+
+def unconfigure_netconf_yang_feature_candidate_datastore(device):
+    """ no pae
+        Args:
+            device (`obj`): Device object
+        Returns:
+            None
+        Raises:
+            SubCommandFailure : Failed configuring device
+    """
+    try:
+        device.configure('no netconf-yang feature candidate-datastore')
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            "Could not disable netconf-yang feature candidate-datastore on {device}. Error:\n{error}"
+            .format(device=device, error=e)
+        )

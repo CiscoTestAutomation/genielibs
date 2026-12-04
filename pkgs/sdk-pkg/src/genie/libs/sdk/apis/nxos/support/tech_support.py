@@ -20,6 +20,7 @@ def get_show_tech(device,
                   vrf='management',
                   timeout=600,
                   use_kstack=True,
+                  return_filename=False,
                   **kwargs):
     """ Collect show tech-support from the device.
 
@@ -34,9 +35,12 @@ def get_show_tech(device,
         vrf (str): VRF to use (default: management)
         timeout (int): timeout to copy file (default: 600s)
         use_kstack (bool): Use faster version of copy, defaults True
+        return_filename (bool): Return the copied filename instead of True
+            on success (default: False)
 
     Returns
-        True on success, False on failure
+        True on success by default, copied filename when return_filename is
+        True, or False on failure
 
     The filename is based the prefix + show_tech + timestamp.
 
@@ -73,10 +77,7 @@ def get_show_tech(device,
 
     device_dir = device_dir or 'bootflash:'
 
-    if prefix and prefix[-1] != '_':
-        prefix += '_'
-    else:
-        prefix = device.name + '_'
+    prefix = f"{prefix.rstrip('_')}_" if prefix else f'{device.name}_'
 
     # Capture show tech to flash
     timestamp = datetime.utcnow().strftime('%Y%m%dT%H%M%S%f')[:-3]
@@ -122,14 +123,17 @@ def get_show_tech(device,
 
     else:
 
-        if device.api.copy_from_device(local_path=filename,
-                                       remote_path=remote_path,
-                                       timeout=timeout,
-                                       use_kstack=use_kstack,
-                                       **kwargs):
+        copied_filename = device.api.copy_from_device(
+            local_path=filename, remote_path=remote_path,
+            protocol=protocol, timeout=timeout,
+            use_kstack=use_kstack, return_filename=return_filename, **kwargs)
+        if copied_filename:
             device.execute('delete {}'.format(filename), reply=delete_dialog)
         else:
             log.error('Failed to copy show tech, keeping file on {}'.format(device_dir))
             return False
 
-    return True
+    if not return_filename:
+        return True
+    return (copied_filename if remote_server is None
+            else '{}show_tech_{}.tar.gz'.format(prefix, timestamp))

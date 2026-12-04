@@ -1,16 +1,29 @@
 
 import re
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, Mock, call, patch
 
 from genie.libs.sdk.apis.nxos.aci.utils import (
     copy_from_device, copy_to_device)
 
 from genie.libs.clean.stages.tests.utils import create_test_device
-from genie.libs.sdk.apis.nxos.utils import device_recovery_boot
+from genie.libs.sdk.apis.nxos.utils import (
+    copy_from_device as nxos_copy_from_device, device_recovery_boot)
 
 
 class TestUtilsApi(unittest.TestCase):
+
+    @patch('genie.libs.sdk.apis.nxos.utils.generic_copy_from_device')
+    def test_copy_from_device_nxos_forwards_filename_option(self, generic):
+        generic.return_value = 'actual.txt'
+        device = MagicMock()
+
+        self.assertEqual(nxos_copy_from_device(
+            device, local_path='bootflash:tech.txt',
+            return_filename=True), 'actual.txt')
+        self.assertIs(generic.call_args.kwargs['return_filename'], True)
 
     def test_copy_from_device_nxos_aci(self):
         device = MagicMock()
@@ -23,6 +36,51 @@ class TestUtilsApi(unittest.TestCase):
         device.execute = Mock()
         copy_from_device(device, local_path='/tmp/test.txt')
         assert re.search(r'curl --upload-file /tmp/test.txt -u \w+:\w+ http://127.0.0.1:\d+/router_test.txt', str(device.execute.call_args))
+
+    @patch('genie.libs.sdk.apis.nxos.aci.utils.FileServer')
+    def test_copy_from_device_nxos_aci_optional_filename_result(
+            self, file_server):
+        device = MagicMock()
+        device.hostname = 'Router'
+        device.via = 'cli'
+        device.connections = {'cli': {}}
+        device.api.get_mgmt_src_ip_addresses.return_value = ['127.0.0.1']
+        device.api.get_local_ip.return_value = '127.0.0.1'
+        file_server.return_value.__enter__.return_value.get.side_effect = \
+            lambda key, default=None: {
+                'port': 8080,
+                'credentials': {'http': {'username': 'test',
+                                         'password': 'test'}}
+            }.get(key, default)
+
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(copy_from_device(
+                device, local_path='/tmp/techsupport.tar.gz',
+                remote_path=directory, return_filename=True),
+                'Router_techsupport_tar.gz')
+            self.assertIs(copy_from_device(
+                device, local_path='/tmp/techsupport.tar.gz',
+                remote_path=directory), True)
+
+            destination = str(Path(directory) / 'custom.tar.gz')
+            self.assertEqual(copy_from_device(
+                device, local_path='/tmp/techsupport.tar.gz',
+                remote_path=destination, return_filename=True),
+                'custom.tar.gz')
+
+            with patch('genie.libs.sdk.apis.nxos.aci.utils.datetime') as dt:
+                dt.utcnow.return_value.strftime.return_value = \
+                    '20250101T010203000000'
+                self.assertEqual(copy_from_device(
+                    device, local_path='/tmp/techsupport.tar.gz',
+                    remote_path=directory, timestamp=True,
+                    return_filename=True),
+                    'Router_techsupport_tar.gz_20250101T010203000')
+
+            device.execute.side_effect = RuntimeError('transfer failed')
+            self.assertIs(copy_from_device(
+                device, local_path='/tmp/techsupport.tar.gz',
+                remote_path=directory, return_filename=True), False)
 
     def test_copy_to_device_nxos_aci(self):
         device = MagicMock()

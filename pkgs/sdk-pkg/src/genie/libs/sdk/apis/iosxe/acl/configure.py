@@ -2293,6 +2293,73 @@ def configure_acl_protocol_port(device, ip_protocol_version, acl_name, acl_actio
     except SubCommandFailure as e:
         raise SubCommandFailure(f"Failed to configure acl protocol port {device.name}. Error:\n{e}")
 
+
+def configure_extended_acl_host_ports(
+    device,
+    acl_name,
+    permission,
+    protocol,
+    source_address,
+    source_port,
+    destination_address,
+    destination_port,
+    sequence_number=None,
+):
+    """Configure an extended IPv4 ACL ACE with host and source/destination ports.
+
+    Args:
+        device (obj): Device to configure.
+        acl_name (str or int): Extended ACL name or number. Numbered ACLs use
+            global ``access-list`` configuration; named ACLs use
+            ``ip access-list extended`` configuration mode.
+        permission (str): ``permit`` or ``deny``.
+        protocol (str): IP protocol, such as ``tcp`` or ``udp``.
+        source_address (str): Source host IPv4 address.
+        source_port (str or int): Source port.
+        destination_address (str): Destination host IPv4 address.
+        destination_port (str or int): Destination port.
+        sequence_number (str or int, optional): ACE sequence number.
+
+    Returns:
+        None
+
+    Raises:
+        ValueError: If a parameter is invalid.
+        SubCommandFailure: If configuration fails.
+    """
+    if permission not in ('permit', 'deny'):
+        raise ValueError("permission must be 'permit' or 'deny'")
+    if protocol not in ('tcp', 'udp'):
+        raise ValueError("protocol must be 'tcp' or 'udp'")
+    source_address = str(IPv4Address(source_address))
+    destination_address = str(IPv4Address(destination_address))
+    source_port = int(source_port)
+    destination_port = int(destination_port)
+    if not 1 <= source_port <= 65535 or not 1 <= destination_port <= 65535:
+        raise ValueError('source_port and destination_port must be 1-65535')
+    if sequence_number is not None and not str(sequence_number).isdigit():
+        raise ValueError('sequence_number must be a positive integer')
+    if sequence_number is not None and int(sequence_number) <= 0:
+        raise ValueError('sequence_number must be a positive integer')
+
+    ace = (
+        f'{permission} {protocol} host {source_address} eq {source_port} '
+        f'host {destination_address} eq {destination_port}'
+    )
+    if sequence_number is not None:
+        ace = f'{sequence_number} {ace}'
+    if str(acl_name).isdigit():
+        commands = [f'access-list {acl_name} {ace}']
+    else:
+        commands = [f'ip access-list extended {acl_name}', ace]
+
+    try:
+        device.configure(commands)
+    except SubCommandFailure as error:
+        raise SubCommandFailure(
+            f'Failed to configure extended ACL {acl_name}: {error}'
+        ) from error
+
 def configure_ip_acl_with_any(device, acl_name, acl_action, log=False):
     """ Configuring ip ACL with any
         Example: ip access-lists extended ip_acl
@@ -2940,3 +3007,51 @@ def configure_mac_access_list_extended(device, name):
               f"Failed to configure mac access-list extended {name} "
               f"on device {device.name}. Error:\n{e}"
           )    
+
+
+def configure_access_list_permit_any_host(device, acl_id, protocol,
+                                          host_ip=None, port_operation=None,
+                                          port=None, flag=None):
+    """ Configure a numbered access-list permit entry with source any
+
+        Emits: access-list {acl_id} permit {protocol} any host {host_ip}
+                                          [{port_operation} {port}] [{flag}]
+        When host_ip is not provided the destination is 'any'.
+
+        Args:
+            device (`obj`): Device object
+            acl_id (`str` or `int`): Access-list number or name
+            protocol (`str`): Protocol (ip, tcp, udp, icmp, ...)
+            host_ip (`str`, optional): Destination host IP. Defaults to None
+                (destination becomes 'any')
+            port_operation (`str`, optional): Port operator (eq, gt, lt, ...).
+                Defaults to None
+            port (`str` or `int`, optional): Port name or number. Defaults to None
+            flag (`str`, optional): TCP flag/keyword (established, syn, ...).
+                Defaults to None
+        Returns:
+            None
+        Raises:
+            SubCommandFailure
+    """
+    if bool(port_operation) != bool(port):
+        raise SubCommandFailure(
+            "Both 'port_operation' and 'port' must be provided together "
+            "to configure a port filter, or neither."
+        )
+    cmd = f"access-list {acl_id} permit {protocol} any"
+    if host_ip:
+        cmd += f" host {host_ip}"
+    else:
+        cmd += " any"
+    if port_operation and port:
+        cmd += f" {port_operation} {port}"
+    if flag:
+        cmd += f" {flag}"
+    try:
+        device.configure(cmd)
+    except SubCommandFailure as e:
+        raise SubCommandFailure(
+            f"Failed to configure access-list {acl_id} permit entry "
+            f"on device {device.name}. Error:\n{e}"
+        )

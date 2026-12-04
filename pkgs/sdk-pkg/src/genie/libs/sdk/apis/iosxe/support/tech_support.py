@@ -1,7 +1,7 @@
 import re
 import psutil
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 from pyats.easypy import runtime
 from unicon.eal.dialogs import Dialog
@@ -21,7 +21,9 @@ def get_show_tech(device,
                   remote_server=None,
                   remote_path=None,
                   protocol='scp',
-                  timeout=600):
+                  timeout=600,
+                  return_filename=False,
+                  **kwargs):
     """ Collect show tech-support from the device.
 
     Args:
@@ -33,9 +35,13 @@ def get_show_tech(device,
         remote_path (str): path to save the file to on the server
         protocol (str): protocol to use to copy (default: scp)
         timeout (int): timeout to copy file (default: 600s)
+        return_filename (bool): Return the copied filename instead of True
+            on success (default: False)
+        **kwargs: additional file transfer options
 
     Returns
-        True on success, False on failure
+        True on success by default, copied filename when return_filename is
+        True, or False on failure
 
     The filename is based the prefix + show_tech + timestamp.
 
@@ -72,16 +78,14 @@ def get_show_tech(device,
 
     device_dir = device_dir or 'flash:'
 
-    if prefix and prefix[-1] != '_':
-        prefix += '_'
-    else:
-        prefix = device.name + '_'
+    prefix = f"{prefix.rstrip('_')}_" if prefix else f'{device.name}_'
 
-    timestamp = datetime.utcnow().strftime('%Y%m%dT%H%M%S%f')[:-3]
-    filename = '{}{}show_tech_{}.txt'.format(device_dir, prefix, timestamp)
+    timestamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%f')[:-3]
+    filename = '{}show_tech_{}.txt'.format(prefix, timestamp)
+    filepath = '{}{}'.format(device_dir, filename)
     # Capture show tech to flash
     try:
-        device.execute('{} | redirect {}'.format(show_tech_command, filename), timeout=timeout)
+        device.execute('{} | redirect {}'.format(show_tech_command, filepath), timeout=timeout)
     except Exception:
         log.exception('Failed to collect show tech')
         return False
@@ -97,27 +101,34 @@ def get_show_tech(device,
         try:
             fu_device = FileUtils.from_device(device)
 
-            fu_device.copyfile(source=filename,
+            fu_device.copyfile(source=filepath,
                                destination='{proto}://{host}{path}/{fname}'.format(
                                    proto=protocol,
                                    host=remote_server,
                                    path=remote_path,
-                                   fname='{}show_tech_{}.txt'.format(prefix, timestamp)
+                                   fname=filename
                                ),
-                               timeout_seconds=timeout, device=device)
-            device.execute('delete flash:{}show_tech_{}.txt'.format(prefix, timestamp), service_dialog=delete_dialog)
+                               timeout_seconds=timeout, device=device, **kwargs)
+            device.execute('delete {}'.format(filepath), service_dialog=delete_dialog)
         except Exception:
             log.error('Failed to copy show tech, keeping file on bootflash')
             return False
 
     else:
-        if device.api.copy_from_device(local_path=filename, remote_path=remote_path):
-            device.execute('delete flash:{}show_tech_{}.txt'.format(prefix, timestamp), service_dialog=delete_dialog)
+        copy_result = device.api.copy_from_device(
+            local_path=filepath, remote_path=remote_path,
+            protocol=protocol, timeout=timeout,
+            return_filename=return_filename,
+            **kwargs)
+        if copy_result:
+            device.execute('delete {}'.format(filepath), service_dialog=delete_dialog)
+            if return_filename:
+                filename = copy_result
         else:
             log.error('Failed to copy show tech, keeping file on {}'.format(device_dir))
             return False
 
-    return True
+    return filename if return_filename else True
 
 def show_tech_support_firewall(device, timeout=300):
     """Execute show tech-support firewall command

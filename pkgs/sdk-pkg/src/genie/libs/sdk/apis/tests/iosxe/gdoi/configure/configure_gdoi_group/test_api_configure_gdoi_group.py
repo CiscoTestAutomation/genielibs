@@ -7,6 +7,20 @@ from genie.libs.sdk.apis.iosxe.gdoi.configure import configure_gdoi_group
 
 class TestConfigureGdoiGroup(TestCase):
 
+    def test_configure_gdoi_group_does_not_change_tag_when_none(self):
+        device = Mock()
+        device.state_machine.current_state = 'enable'
+
+        configure_gdoi_group(
+            device, 'getvpn', server_local=True, sa_ipsec_seq='1',
+            sa_ipsec_profile='getvpn', sa_ipsec_match_ipv4='getvpn_policy',
+            sa_ipsec_replay=True, sa_ipsec_replay_time=5, sa_ipsec_tag=None)
+
+        cfg = device.configure.call_args.args[0]
+        self.assertNotIn('tag cts sgt', cfg)
+        self.assertNotIn('no tag', cfg)
+        self.assertIn('replay time window-size 5', cfg)
+
     def test_configure_gdoi_group(self):
         device = Mock()
         device.state_machine.current_state = 'enable'

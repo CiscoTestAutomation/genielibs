@@ -13,7 +13,9 @@ def get_show_tech(device,
                   remote_server=None,
                   remote_path=None,
                   protocol='scp',
-                  timeout=1800):
+                  timeout=1800,
+                  return_filename=False,
+                  **kwargs):
     """ Collect show tech-support from the device.
 
     Args:
@@ -23,9 +25,13 @@ def get_show_tech(device,
         remote_path (str): path to save the file to on the server
         protocol (str): protocol to use to copy (default: scp)
         timeout (int): timeout to copy file (default: 600s)
+        return_filename (bool): Return the copied filename instead of True
+            on success (default: False)
+        **kwargs: additional file transfer options
 
     Returns
-        True on success, False on failure
+        True on success by default, copied filename when return_filename is
+        True, or False on failure
 
     The filename is based the prefix + show_tech + timestamp.
 
@@ -86,7 +92,7 @@ def get_show_tech(device,
                                    path=remote_path,
                                    fname=os.path.basename(filename)
                                ),
-                               timeout_seconds=timeout, device=device)
+                               timeout_seconds=timeout, device=device, **kwargs)
             device.execute('rm -f {}'.format(filename))
         except Exception:
             log.error('Failed to copy show tech, keeping file on filesystem')
@@ -94,10 +100,18 @@ def get_show_tech(device,
 
     else:
 
-        if device.api.copy_from_device(local_path=filename, remote_path=remote_path):
+        copied_filename = device.api.copy_from_device(
+            local_path=filename, remote_path=remote_path,
+            protocol=protocol, timeout=timeout,
+            return_filename=return_filename,
+            **kwargs)
+        if copied_filename:
             device.execute('rm -f {}'.format(filename))
         else:
             log.error('Failed to copy show tech, keeping file on filesystem')
             return False
 
-    return True
+    if not return_filename:
+        return True
+    return (copied_filename if remote_server is None
+            else os.path.basename(filename))

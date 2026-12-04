@@ -77,6 +77,8 @@ class SetControllermode(unittest.TestCase):
 
         self.device.destroy_all.assert_called_once_with()
         self.device.connect.assert_called_once_with(
+            connection_timeout=600,
+            prompt_recovery=True,
             learn_tokens=False,
             via='a',
         )
@@ -119,6 +121,28 @@ class SetControllermode(unittest.TestCase):
         self.assertIn(grub_prompt_stmt.pattern, patterns)
         # The C8KV boot_from_rommon_stmt must be present
         self.assertIn(boot_from_rommon_stmt.pattern, patterns)
+
+    def test_reconnect_options_apply_before_and_after_mode_change(self):
+        set_active_connection(self.device, via='a')
+        self.device.parse = Mock(return_value={})
+        self.device.connect = Mock(
+            return_value='Router operating mode: Autonomous')
+        self.device.execute = Mock()
+        self.device.api.get_username_password = Mock(
+            return_value=('admin', 'admin'))
+
+        self.cls.set_controller_mode(
+            Steps(), self.device, mode='disable',
+            connection_timeout=360, prompt_recovery=False)
+        self.cls.confirm_and_set_default(
+            Steps(), self.device, mode='disable',
+            connection_timeout=360, prompt_recovery=False)
+
+        self.assertEqual(2, self.device.connect.call_count)
+        for reconnect in self.device.connect.call_args_list:
+            self.assertEqual(360, reconnect.kwargs['connection_timeout'])
+            self.assertIs(False, reconnect.kwargs['prompt_recovery'])
+            self.assertEqual('a', reconnect.kwargs['via'])
 
     def test_default_admin_password_change_handled(self):
         """Verify the stage keeps targeted handlers for the default-admin
@@ -298,6 +322,8 @@ class ConfirmAndSetDefault(unittest.TestCase):
 
         self.device.destroy_all.assert_called_once_with()
         self.device.connect.assert_called_once_with(
+            connection_timeout=600,
+            prompt_recovery=True,
             learn_tokens=True,
             overwrite_testbed_tokens=True,
             via='a',
@@ -352,6 +378,8 @@ class ConfirmAndSetDefault(unittest.TestCase):
 
         self.device.destroy_all.assert_called_once_with()
         self.device.connect.assert_called_once_with(
+            connection_timeout=600,
+            prompt_recovery=True,
             learn_tokens=True,
             overwrite_testbed_tokens=True,
             via='a',
@@ -378,6 +406,8 @@ class ConfirmAndSetDefault(unittest.TestCase):
 
         self.device.destroy_all.assert_called_once_with()
         self.device.connect.assert_called_once_with(
+            connection_timeout=600,
+            prompt_recovery=True,
             learn_tokens=True,
             overwrite_testbed_tokens=True,
             via='ssh',
@@ -440,6 +470,8 @@ class ConfirmAndSetDefault(unittest.TestCase):
         )
 
         self.device.connect.assert_called_once_with(
+            connection_timeout=600,
+            prompt_recovery=True,
             learn_tokens=True,
             overwrite_testbed_tokens=True,
         )

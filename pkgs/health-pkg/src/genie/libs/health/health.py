@@ -804,8 +804,7 @@ class Health(Blitz):
             reasons.append('Device is not connected')
         if not data or reasons:
             processor.result = Skipped
-            processor.reporter.remove_section(id_list=processor.uid.list)
-            removed_section = True
+            removed_section = self._remove_section(processor)
 
         # if any device is not connected, processor will be skipped
         # if common_api is True, will execute
@@ -853,7 +852,8 @@ class Health(Blitz):
             elif processor_type == 'post':
                 # refrect processor results to section
                 processor.result += steps.result
-                section.result = section.result + processor.result + self.pre_processor_result
+                if processor.result_rollup:
+                    section.result = section.result + processor.result + pre_processor_result
 
                 # return processor.result to raise the result
                 # at end of context post processor
@@ -871,12 +871,12 @@ class Health(Blitz):
             return pre_processor_run, pre_processor_result
         elif processor_type == 'post':
             # for the case only pre-processors runs
-            if section.result == pre_processor_result:
+            if processor.result_rollup and section.result == pre_processor_result:
                 log.info('Only Pre-processor runs. Section result and '
                          'Pre-processor result are different.Reflecting '
                          'Post-processor result to Section.')
                 # reflect processor results to section
-                section.result = section.result + processor.result + self.pre_processor_result
+                section.result = section.result + processor.result + pre_processor_result
             # processor is skipped
             log.debug(
                 f"Post-processor pyATS Health '{name}' was skipped due to: {reasons}"
@@ -892,10 +892,41 @@ class Health(Blitz):
         return pre_processor_run, pre_processor_result
 
     def _remove_section(self, processor):
-        processor.reporter.remove_section(id_list=processor.uid.list)
+        remove_section = getattr(processor.reporter, 'remove_section', None)
+        if remove_section is None:
+            # Clean reporters expose the report client without forwarding
+            # its methods, unlike the test-script root reporter.
+            client = getattr(processor.reporter, 'client', None)
+            remove_section = getattr(client, 'remove_section', None)
+        if remove_section is None:
+            return False
+        remove_section(id_list=processor.uid.list)
         log.debug('removed section: {}'.format(processor.uid.list))
 
         return True
+
+    def _run_health_processors(self, testbed, processor, **kwargs):
+        """Execute a phase under the dispatcher's result policy.
+
+        Args:
+            testbed: Testbed passed to the Health action runner.
+            processor: AEtest processor whose ``result_rollup`` selects
+                propagation (True) or observational error reporting (False).
+            **kwargs: Remaining named arguments for ``_pre_post_processors``.
+
+        Returns:
+            tuple: Phase-run flag and phase result. An unexpected execution
+            exception becomes ``(True, Errored)`` only in observational mode;
+            otherwise the original exception propagates.
+        """
+        try:
+            return self._pre_post_processors(testbed=testbed, processor=processor,
+                                             **kwargs)
+        except Exception:
+            if processor.result_rollup:
+                raise
+            log.exception('Health processor failed; continuing the wrapped section')
+            return True, Errored
 
     def health_dispatcher(self,
                           steps,
@@ -905,56 +936,46 @@ class Health(Blitz):
                           processor,
                           reconnect,
                           name='',
+                          affect_result=True,
                           **kwargs):
-        """
-        excute health yaml based on Blitz logic. This will be calling Blitz's
-        `dispacher` to execute all the actions in health yaml
-        
-        `data` contains all the items under a section in health yaml
-        
-        example of `data`:
-        [
-          {
-            'parallel': [
-              {
-                'api': {
-                  'device': 'uut',
-                  'function': 'get_platform_cpu_load',
-                  'arguments': {
-                    'command': 'show processes cpu',
-                    'processes': ['BGP I/O']
-                  },
-                  'save': [
-                    {
-                      'variable_name': 'cpu'
-                    }
-                  ]
-                }
-              },
-              {
-                'api': {
-                  'device': 'uut',
-                  (snip)
-        
-        `data` is List, so store the `data` as dict to `data_dict` for Dq
+        """Run a Health section's pre/post actions through Blitz.
 
-        Arguments:
-            steps (`obj`) : Aetest Steps object
-            section (`obj`) : Aetest Section object
-            data (`list`) : data of section
-            testbed (`obj`) : testbed object
-            processor (`obj`) : Aetest processor object
-            name (`str`) : name of section in health yaml
-                           Default to ``
-            reconnect (`dict` or None) : parameters for reconnect
-                                         ex.)
-                                         {
-                                             'max_time': 900, # maximum time to reconnect
-                                             'interval': 60,  # sleep before retry
-                                         }
-        Returns:
-            None
+        ``build_health_processors`` supplies matching ``result_rollup`` and
+        ``affect_result`` values. This consumer applies the policy before
+        either phase runs; both values must remain consistent. The default
+        True retains test-script behavior: findings affect the wrapped section
+        and unexpected exceptions from the phase runner propagate to AEtest.
+
+        Clean and the test-script plugin use the default True. An explicit
+        False keeps findings on the Health processor and converts unexpected
+        phase-runner exceptions to an Errored Health result without changing
+        the wrapped section. Dispatcher setup errors are outside this
+        exception containment.
+
+        Args:
+            steps: AEtest Steps object for this context processor.
+            section: AEtest section wrapped by the processor.
+            data (list): Actions for the named section in the Health datafile.
+            testbed: Testbed containing the action targets.
+            processor: AEtest processor owning Health reporting and rollup.
+            reconnect (dict or None): Connectivity retry options, such as
+                ``max_time`` and ``interval``; None uses the connectivity API's
+                default behavior.
+            name (str): Health section name. Defaults to an empty string.
+            affect_result (bool): Whether Health affects the wrapped section.
+                Defaults to True; False keeps findings observational while
+                retaining their Health results.
+            **kwargs: Additional processor parameters. ``health_settings`` is
+                an optional dict exposed to actions through
+                ``testscript.health_settings``; it defaults to an empty dict.
+
+        Yields:
+            None: Transfers control to the wrapped section between the pre
+            and post Health phases. Final Health results are emitted through
+            the processor's result API.
         """
+
+        processor.result_rollup = affect_result
 
         if 'genie' not in testbed.__module__:
             # convert testbed from pyATS to Genie
@@ -989,14 +1010,14 @@ class Health(Blitz):
         if section.__result__ is None:
             section.result = Passed
 
-        # execute pre-processor and received result in self.pre_processor_result
-        self.pre_processor_run, self.pre_processor_result = self._pre_post_processors(
-            testbed,
-            processor,
-            section,
-            data,
-            name,
-            reconnect,
+        # Keep the pre result local to this processor's context.
+        pre_processor_run, pre_processor_result = self._run_health_processors(
+            testbed=testbed,
+            processor=processor,
+            section=section,
+            data=data,
+            name=name,
+            reconnect=reconnect,
             processor_targets=['pre', 'both'],
             processor_type='pre',
             health_settings=health_settings)
@@ -1014,7 +1035,7 @@ class Health(Blitz):
         # ----------------------
         post_if_pre_execute_flag = not any(
             Dq(each_data).get_values('processor', 0) == 'post_if_pre_execute'
-            and not self.pre_processor_run
+            and not pre_processor_run
             for each_data in self._get_actions(data))
 
         if not post_if_pre_execute_flag:
@@ -1030,17 +1051,19 @@ class Health(Blitz):
                 testbed = Converter.convert_tb(runtime.testbed)
 
             # execute post-processor
-            _, post_processor_result = self._pre_post_processors(
-                testbed,
-                processor,
-                section,
-                data,
-                name,
-                reconnect,
+            _, post_processor_result = self._run_health_processors(
+                testbed=testbed,
+                processor=processor,
+                section=section,
+                data=data,
+                name=name,
+                reconnect=reconnect,
                 processor_targets=['post', 'post_if_pre_execute', 'both'],
                 processor_type='post',
-                pre_processor_result=self.pre_processor_result,
+                pre_processor_result=pre_processor_result,
                 health_settings=health_settings)
 
             # raise result
+            if pre_processor_result not in (Passed, Skipped):
+                post_processor_result += pre_processor_result
             getattr(processor, post_processor_result.name)()

@@ -421,6 +421,7 @@ class TestInstallImage(unittest.TestCase):
 
         device = Mock()
         device.reload = Mock()
+        device.execute = Mock(return_value='SUCCESS: install_add_activate_commit')
         device.parse = Mock(return_value={
                                  'location': {
                                      'Switch 1': {
@@ -535,6 +536,58 @@ class TestInstallImage(unittest.TestCase):
         )
         self.assertEqual(Passed, steps.details[0].result)
         self.assertEqual(Passed, steps.details[1].result)
+
+    @patch('genie.libs.clean.stages.iosxe.stages.Dialog')
+    def test_install_success_completes_at_prompt(self, dialog):
+        for auto_reload in (True, False):
+            with self.subTest(auto_reload=auto_reload):
+                dialog.reset_mock()
+                reload_dialog = Mock()
+                dialog.return_value = reload_dialog
+                if not auto_reload:
+                    reload_dialog.process.side_effect = UniconTimeoutError(
+                        'No reload detected')
+                steps = Steps()
+                cls = InstallImage()
+                cls.history = MagicMock()
+                device = create_test_device('PE1', os='iosxe')
+                device.spawn = Mock()
+                device.parse = Mock(return_value={
+                    'location': {'Switch 1': {
+                        'pkg_state': {1: {'state': 'C'}}}}})
+                device.api.get_running_image = Mock(
+                    return_value='bootflash:/old.bin')
+                device.api.collect_install_log = Mock()
+                device.reload = Mock()
+
+                def execute(command, **kwargs):
+                    if command.startswith('install add file '):
+                        statements = dialog.call_args_list[0].args[0]
+                        self.assertFalse(any(
+                            'SUCCESS:' in statement.pattern and
+                            not statement.loop_continue
+                            for statement in statements))
+                        return ('SUCCESS: install_add_activate_commit\n'
+                                'PE1#')
+                    return 'Device is online'
+
+                device.execute = Mock(side_effect=execute)
+                cls.install_image(steps=steps, device=device,
+                                  images=['bootflash:/new.bin'])
+
+                device.api.collect_install_log.assert_not_called()
+                self.assertEqual(Passed, steps.details[1].result)
+                if auto_reload:
+                    device.execute.assert_called_once()
+                    device.reload.assert_called_once()
+                    self.assertEqual('', device.reload.call_args.args[0])
+                else:
+                    device.reload.assert_not_called()
+                    self.assertEqual(
+                        [item.args[0] for item in device.execute.call_args_list],
+                        ['install add file bootflash:/new.bin activate commit '
+                         'prompt-level none', 'show version',
+                         'show install summary'])
 
     @patch('genie.libs.clean.stages.iosxe.stages.Dialog')
     def test_iosxe_install_image_reload_dialog_matches_c9350_quick_reload(self, dialog):
@@ -746,6 +799,7 @@ iso   rp 0 0   rp_base cat9k-2.pkg'''
 
         device = Mock()
         device.reload = Mock()
+        device.execute = Mock(return_value='SUCCESS: install_add_activate_commit')
         device.parse = Mock(return_value={
                                  'location': {
                                      'Switch 1': {

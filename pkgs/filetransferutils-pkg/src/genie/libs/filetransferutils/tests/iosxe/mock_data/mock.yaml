@@ -2,6 +2,15 @@ execute:
   prompt: "%N#"
   commands:
     show version | include operating mode: ''
+    "copy https://transfer-test.example.invalid:8444/index.html flash:/file-transfer-regression-22be4db076784826b5553d9c86fd955f-index.html vrf Mgmt-vrf": |
+      copy https://transfer-test.example.invalid:8444/index.html flash:/file-transfer-regression-22be4db076784826b5553
+      d9c86fd955f-index.html vrf Mgmt-vrf
+                             ^
+      % Invalid input detected at '^' marker.
+    "copy https://transfer-test.example.invalid:8444/Invalid-input-example.html flash:/index.html": |
+      Loading Invalid-input-example.html from transfer-test.example.invalid:
+      [OK - 1012 bytes]
+      1012 bytes copied in 0.100 secs
     "copy tftp://172.19.1.250//auto/tftp-kmukku/9300m-tb2/meraki.bin flash:/meraki.bin": |
       Loading /auto/tftp-kmukku/9300m-tb2/meraki.bin from 172.19.1.250 (via GigabitEthernet0/0): !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
       %Error opening tftp://255.255.255.255/network-confg (Timed out)!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!

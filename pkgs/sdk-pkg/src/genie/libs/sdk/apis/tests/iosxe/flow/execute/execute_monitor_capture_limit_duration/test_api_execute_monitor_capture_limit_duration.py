@@ -1,35 +1,18 @@
-import os
-import unittest
-from pyats.topology import loader
-from genie.libs.sdk.apis.iosxe.flow.execute import execute_monitor_capture_limit_duration
+from unittest import TestCase
+from unittest.mock import Mock
+
+from genie.libs.sdk.apis.iosxe.flow.execute import (
+    execute_monitor_capture_limit_duration,
+)
 
 
-class TestExecuteMonitorCaptureLimitDuration(unittest.TestCase):
-
-    @classmethod
-    def setUpClass(self):
-        testbed = f"""
-        devices:
-          PREG_IFD_CFD_TB3_9500_SA:
-            connections:
-              defaults:
-                class: unicon.Unicon
-              a:
-                command: mock_device_cli --os iosxe --mock_data_dir {os.path.dirname(__file__)}/mock_data --state connect
-                protocol: unknown
-            os: iosxe
-            platform: cat9k
-            type: C9500-32QC
-        """
-        self.testbed = loader.load(testbed)
-        self.device = self.testbed.devices['PREG_IFD_CFD_TB3_9500_SA']
-        self.device.connect(
-            learn_hostname=True,
-            init_config_commands=[],
-            init_exec_commands=[]
-        )
+class TestExecuteMonitorCaptureLimitDuration(TestCase):
 
     def test_execute_monitor_capture_limit_duration(self):
-        result = execute_monitor_capture_limit_duration(self.device, 'test', 40)
-        expected_output = None
-        self.assertEqual(result, expected_output)
+        device = Mock()
+        result = execute_monitor_capture_limit_duration(device, 'test', 40)
+
+        self.assertIsNone(result)
+        device.execute.assert_called_once_with(
+            'monitor capture test limit duration 40'
+        )

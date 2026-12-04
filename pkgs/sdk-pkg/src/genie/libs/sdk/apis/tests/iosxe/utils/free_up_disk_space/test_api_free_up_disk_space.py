@@ -16,6 +16,7 @@ from genie.libs.sdk.apis.iosxe.utils import (
     _IOSXE_DISK_CLEANUP_STRATEGY,
     free_up_disk_space,
 )
+from unicon.core.errors import SubCommandFailure
 
 
 def parsed_directory(files, destination='bootflash:/'):
@@ -84,6 +85,190 @@ class TestFreeUpDiskSpace(TestCase):
             ['large.log', 'medium.log', 'small.log'])
         self.assertEqual(device.api.delete_unprotected_files.call_count, 1)
         device.api.verify_enough_disk_space.assert_not_called()
+
+    def test_standby_uses_its_own_directory_listing(self):
+        active_output = 'active directory output'
+        standby_output = 'standby directory output'
+        files_by_output = {
+            active_output: {
+                'active-only.log': {'permissions': '-rw-', 'size': '350'},
+            },
+            standby_output: {
+                'standby-only.log': {'permissions': '-rw-', 'size': '350'},
+            },
+        }
+        cases = (
+            (400, [['active-only.log']]),
+            (100, [['active-only.log'], ['standby-only.log']]),
+        )
+
+        for standby_free, expected_batches in cases:
+            with self.subTest(standby_free=standby_free):
+                device = MagicMock(spec=['api', 'execute', 'parse', 'swap_roles'])
+                free_by_output = {active_output: 100, standby_output: standby_free}
+                device.execute.return_value = standby_output
+                device.api.get_available_space.side_effect = (
+                    lambda directory, output: free_by_output[output]
+                )
+                device.api.get_total_space.return_value = 1000
+                device.api.get_available_space_after_cleanup.return_value = 450
+                device.api.get_running_image.return_value = 'bootflash:/running.bin'
+                device.parse.side_effect = (
+                    lambda command, output: parsed_directory(files_by_output[output])
+                )
+
+                result = free_up_disk_space(
+                    device,
+                    destination='bootflash:/',
+                    required_size=150,
+                    skip_deletion=False,
+                    protected_files=[],
+                    min_free_space_percent=30,
+                    dir_output=active_output,
+                )
+
+                self.assertTrue(result)
+                self.assertEqual(
+                    [batch.kwargs['files_to_delete'] for batch in
+                     device.api.delete_unprotected_files.call_args_list],
+                    expected_batches,
+                )
+                self.assertEqual(device.api.get_available_space.call_args_list, [
+                    call(directory='bootflash:/', output=active_output),
+                    call(directory='bootflash:/', output=standby_output),
+                ])
+                device.execute.assert_called_once_with('dir bootflash:/')
+                device.assert_has_calls([
+                    call.swap_roles(), call.execute('dir bootflash:/'),
+                ])
+                self.assertEqual(device.swap_roles.call_count, 2)
+
+    def test_ha_reads_both_directories_without_a_cached_listing(self):
+        active_output = 'active directory output'
+        standby_output = 'standby directory output'
+        device = MagicMock(spec=['api', 'execute', 'parse', 'swap_roles'])
+        device.execute.side_effect = [active_output, standby_output]
+        device.api.get_available_space.side_effect = [400, 450]
+
+        result = free_up_disk_space(
+            device,
+            destination='bootflash:/',
+            required_size=150,
+            skip_deletion=False,
+            protected_files=[],
+        )
+
+        self.assertTrue(result)
+        device.assert_has_calls([
+            call.execute('dir bootflash:/'),
+            call.api.get_available_space(directory='bootflash:/', output=active_output),
+            call.swap_roles(),
+            call.execute('dir bootflash:/'),
+            call.api.get_available_space(directory='bootflash:/', output=standby_output),
+            call.swap_roles(),
+        ])
+        device.api.delete_unprotected_files.assert_not_called()
+
+    def test_ha_active_success_does_not_mask_standby_failure(self):
+        active_output = 'active directory output'
+        standby_output = 'standby directory output'
+        device = MagicMock(spec=['api', 'execute', 'parse', 'swap_roles'])
+        device.execute.return_value = standby_output
+        device.api.get_available_space.side_effect = [400, 100]
+        # Cleanup frees some space, but the standby still cannot fit the image.
+        device.api.get_available_space_after_cleanup.return_value = 120
+        device.api.get_running_image.return_value = 'bootflash:/running.bin'
+        device.parse.return_value = parsed_directory({
+            'standby-only.log': {'permissions': '-rw-', 'size': '20'},
+        })
+
+        result = free_up_disk_space(
+            device,
+            destination='bootflash:/',
+            required_size=150,
+            skip_deletion=False,
+            protected_files=[],
+            dir_output=active_output,
+        )
+
+        self.assertFalse(result)
+        self.assertEqual(device.api.get_available_space.call_args_list, [
+            call(directory='bootflash:/', output=active_output),
+            call(directory='bootflash:/', output=standby_output),
+        ])
+        device.execute.assert_called_once_with('dir bootflash:/')
+        device.api.delete_unprotected_files.assert_called_once()
+        deletion = device.api.delete_unprotected_files.call_args
+        self.assertEqual(deletion.kwargs['files_to_delete'], ['standby-only.log'])
+        self.assertEqual(deletion.kwargs['dir_output'], standby_output)
+        self.assertEqual(device.swap_roles.call_count, 2)
+
+    def test_ha_failed_initial_role_does_not_clean_standby(self):
+        device = MagicMock(spec=['api', 'execute', 'parse', 'swap_roles'])
+        device.api.get_available_space.return_value = None
+
+        result = free_up_disk_space(
+            device,
+            destination='bootflash:/',
+            required_size=150,
+            skip_deletion=False,
+            protected_files=[],
+            dir_output='unverified active directory output',
+        )
+
+        self.assertFalse(result)
+        device.swap_roles.assert_not_called()
+        device.execute.assert_not_called()
+        device.api.delete_unprotected_files.assert_not_called()
+
+    def test_ha_standby_listing_error_fails_and_restores_role(self):
+        device = MagicMock(spec=['api', 'execute', 'parse', 'swap_roles'])
+        device.api.get_available_space.return_value = 400
+        device.execute.side_effect = SubCommandFailure('standby listing timed out')
+
+        with self.assertLogs('genie.libs.sdk.apis.execute', level='ERROR') as logs:
+            result = free_up_disk_space(
+                device,
+                destination='bootflash:/',
+                required_size=150,
+                skip_deletion=False,
+                protected_files=[],
+                dir_output='active directory output',
+            )
+
+        self.assertFalse(result)
+        self.assertEqual(
+            logs.records[0].getMessage(),
+            'Unable to read directory listing for bootflash:/ (SubCommandFailure). '
+            'Skipping file cleanup.')
+        device.assert_has_calls([
+            call.swap_roles(),
+            call.execute('dir bootflash:/'),
+            call.swap_roles(),
+        ])
+        device.api.get_available_space.assert_called_once_with(
+            directory='bootflash:/', output='active directory output')
+        device.api.delete_unprotected_files.assert_not_called()
+
+    def test_ha_unverified_standby_listing_never_deletes(self):
+        device = MagicMock(spec=['api', 'execute', 'parse', 'swap_roles'])
+        device.execute.return_value = 'standby directory output without a free-space footer'
+        device.api.get_available_space.side_effect = [400, None]
+
+        result = free_up_disk_space(
+            device,
+            destination='bootflash:/',
+            required_size=150,
+            skip_deletion=False,
+            protected_files=[],
+            dir_output='active directory output',
+        )
+
+        self.assertFalse(result)
+        device.execute.assert_called_once_with('dir bootflash:/')
+        self.assertEqual(device.swap_roles.call_count, 2)
+        device.api.get_running_image.assert_not_called()
+        device.api.delete_unprotected_files.assert_not_called()
 
     def test_unknown_initial_space_never_deletes(self):
         device = MagicMock(spec=['api', 'execute', 'parse'])

@@ -61,7 +61,12 @@ def redact_url_credentials(value):
 
 @lru_cache(maxsize=1)
 def get_filetransferutils_packages():
-    """Discover filetransferutils packages in merged lookup priority order."""
+    """Return the bundled package followed by registered extensions.
+
+    Genie merges abstraction trees in tuple order. A later package replaces
+    an earlier implementation at the same abstraction path, so extensions
+    follow the bundled package to retain their override behavior.
+    """
     packages = [filetransferutils]
 
     try:
@@ -87,9 +92,50 @@ class FileUtilsBase(object):
 
     Based on the 'os' parameter, the appropriate os-specific subclass is
     identified and instantiated. Entry point packages registered under
-    'genie.libs.filetransferutils' are checked first, then the base
-    filetransferutils package is used as fallback.
+    'genie.libs.filetransferutils' follow the bundled package in the merged
+    lookup, so a registered implementation overrides the same abstraction
+    path in the bundled package.
     """
+
+    @staticmethod
+    def _get_lookup_attr(root, path):
+        for attr in path:
+            root = getattr(root, attr)
+        return root
+
+    @classmethod
+    def _resolve_fileutils_class(cls, os=None, protocol=None):
+        """Choose the most specific implementation, then the latest extension.
+
+        The package scan is reversed to match Genie's merged Lookup behavior:
+        registered packages override the bundled implementation only when
+        they provide the same OS/protocol abstraction path.
+        """
+        tokens = (os, protocol)
+        packages = get_filetransferutils_packages()
+        lookup = Lookup(*tokens, packages=packages)
+        for token, values in zip(tokens, lookup.package.token_vals.values()):
+            if token is not None and token not in values:
+                raise LookupError('No FileUtils found')
+
+        candidates = []
+        if os and protocol:
+            candidates.append(('plugins', os, protocol, 'fileutils', 'FileUtils'))
+        if os:
+            candidates.append(('plugins', os, 'fileutils', 'FileUtils'))
+        if protocol:
+            candidates.append(('protocols', protocol, 'fileutils', 'FileUtils'))
+        candidates.append(('fileutils', 'FileUtils'))
+
+        last_error = None
+        for path in candidates:
+            for package in reversed(packages):
+                try:
+                    lookup = Lookup(*tokens, packages={'filetransferutils': package})
+                    return cls._get_lookup_attr(lookup.filetransferutils, path)
+                except (AttributeError, LookupError) as error:
+                    last_error = error
+        raise LookupError('No FileUtils found') from last_error
 
     @classmethod
     def from_device(cls, device, *args, testbed=None, protocol=None, **kwargs):
@@ -139,16 +185,12 @@ class FileUtilsBase(object):
         """
         if not kwargs.get("_parent"):
             try:
-                lookup_tokens = (os, protocol)
-                lookup = Lookup(*lookup_tokens, packages=get_filetransferutils_packages())
-
-                # Verify we are grabbing a valid abstraction
-                for token, token_vals in zip(lookup_tokens, lookup.package.token_vals.values()):
-                    if token is not None:
-                        if token not in token_vals:
-                            raise Exception("No FileUtils found")
-
-                cls = lookup.fileutils.FileUtils
+                resolved_class = cls._resolve_fileutils_class(os=os, protocol=protocol)
+                if not issubclass(resolved_class, cls):
+                    raise TypeError(
+                        'FileUtils implementation {} does not inherit from {}'
+                        .format(resolved_class, cls))
+                cls = resolved_class
             except Exception:
                 logger.error("Unable to find FileUtils with os=%r protocol=%r", os, protocol)
                 raise
