@@ -23,6 +23,9 @@ class Bgp(SuperBgp):
             item = m.groupdict()['afname']
         return item
 
+    def lower_case(self, item):
+        return item.lower() if isinstance(item, str) else item
+
     def learn(self, vrf='', address_family='', neighbor=''):
         '''Learn BGP Ops'''
 
@@ -261,8 +264,7 @@ class Bgp(SuperBgp):
                            '[(?P<neighbor_id>.*)]'
 
         neighbor_keys = ['description', 'remote_as',\
-            'shutdown', 'bgp_version',\
-            'session_state']
+            'shutdown', 'bgp_version']
         for key in neighbor_keys:
             self.add_leaf(cmd=bgp_nbr_class,
                           src='{nbr_src}[{key}]'.format(nbr_src=nbr_src,
@@ -271,6 +273,14 @@ class Bgp(SuperBgp):
                                                           key=key),
                           address_family=af,
                           neighbor=neighbor)
+
+        # session_state
+        self.add_leaf(cmd=bgp_nbr_class,
+                      src='{nbr_src}[session_state]'.format(nbr_src=nbr_src),
+                      dest='{nbr_dest}[session_state]'.format(nbr_dest=nbr_dest),
+                      address_family=af,
+                      neighbor=neighbor,
+                      action=self.lower_case)
         # fall_over_bfd - N/A
         # suppress_four_byte_as_capability - N/A
         # disable_connected_check - N/A
@@ -311,7 +321,8 @@ class Bgp(SuperBgp):
                       src=nbr_src + '[session_state]',
                       dest=nbr_dest + '[bgp_session_transport][connection][state]',
                       address_family=af,
-                      neighbor=neighbor)
+                      neighbor=neighbor,
+                      action=self.lower_case)
 
         # bgp_session_transport
         #   connection
@@ -456,7 +467,7 @@ class Bgp(SuperBgp):
         final_dest = nbr_dest+nbr_af_dest
 
         nbr_af_keys = ['bgp_table_version', 'routing_table_version',\
-            'prefixes', 'path', 'total_memory', 'session_state']
+            'prefixes', 'path', 'total_memory']
 
         for key in nbr_af_keys:
             # address_family
@@ -468,6 +479,15 @@ class Bgp(SuperBgp):
                               final_dest=final_dest, key=key),
                           address_family=af,
                           vrf=vrf)
+
+        self.add_leaf(cmd='show bgp all summary',
+                      src='{final_src}[session_state]'.format(
+                          final_src=final_src),
+                      dest='{final_dest}[session_state]'.format(
+                          final_dest=final_dest),
+                      address_family=af,
+                      vrf=vrf,
+                      action=self.lower_case)
 
         # allowas_in - N/A
         # allowas_in_as_number - N/A

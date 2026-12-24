@@ -169,6 +169,29 @@ class test_bgp(unittest.TestCase):
         self.assertEqual(bgp.routes_per_peer['instance']['default']['vrf']\
                 ['VRF1']['neighbor']['2.2.2.2']['remote_as'], 65000)
 
+    def test_session_state_lowercase_normalization(self):
+        orig = outputs['show bgp all neighbors']
+        modified = orig.replace('BGP state = Established,', 'BGP state = Idle,', 1)
+        modified = modified.replace('BGP state = Established,', 'BGP state = Active,', 1)
+        # Keep remaining neighbors as Established, first two became Idle and Active
+        outputs['show bgp all neighbors'] = modified
+        try:
+            bgp = Bgp(device=self.device, attributes=['info'])
+            bgp.learn()
+        finally:
+            outputs['show bgp all neighbors'] = orig
+
+        seen_states = set()
+        for vrf_data in bgp.info['instance']['default']['vrf'].values():
+            for nbr_data in vrf_data.get('neighbor', {}).values():
+                state = nbr_data['session_state']
+                conn_state = nbr_data['bgp_session_transport']['connection']['state']
+                self.assertEqual(state, state.lower())
+                self.assertEqual(conn_state, state)
+                seen_states.add(state)
+
+        self.assertTrue({'established', 'idle', 'active'}.issubset(seen_states))
+
 
 if __name__ == '__main__':
     unittest.main()
