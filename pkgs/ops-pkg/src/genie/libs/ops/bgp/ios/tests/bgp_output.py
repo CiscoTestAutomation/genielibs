@@ -2099,6 +2099,7 @@ class BgpOutput(object):
                     'default': {
                         'address_family': {
                             'ipv4 unicast': {
+                                'local_as': 65000,
                                 'prefixes': {
                                     '1.1.1.1/32': {
                                         'index': {
@@ -2149,8 +2150,10 @@ class BgpOutput(object):
                                         'table_version': '3',
                                     },
                                 },
+                                'routing_table_version': 4,
                             },
                             'ipv6 unicast': {
+                                'local_as': 65000,
                                 'prefixes': {
                                     '2001:1:1:1::1/128': {
                                         'index': {
@@ -2201,6 +2204,7 @@ class BgpOutput(object):
                                         'table_version': '4',
                                     },
                                 },
+                                'routing_table_version': 5,
                             },
                         },
                     },

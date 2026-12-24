@@ -225,5 +225,25 @@ class test_bgp(unittest.TestCase):
         # Learn the feature
         bgp.learn()
 
+    def test_table_summary_metadata(self):
+        bgp = Bgp(device=self.device, attributes=['table'])
+        bgp.maker.outputs[ShowBgpVrfAllAll] = {
+            "{'address_family':'all','vrf':'all'}": BgpOutput.ShowBgpVrfAllAll
+        }
+        bgp.maker.outputs[ShowBgpVrfAllAllSummary] = {
+            "{'address_family':'all','vrf':'all'}": BgpOutput.ShowBgpVrfAllAllSummary
+        }
+        bgp.learn()
+
+        self.assertNotIn('_summary_meta', bgp.table)
+        vrfs = bgp.table['instance']['default']['vrf']
+        vrf1_v4 = vrfs['VRF1']['address_family']['ipv4 unicast']
+        self.assertEqual(vrf1_v4['local_as'], 100)
+        self.assertEqual(vrf1_v4['route_identifier'], '10.64.4.4')
+        for af_name in ('vpnv4 unicast', 'vpnv6 unicast'):
+            af_data = vrfs['default']['address_family'][af_name]
+            self.assertEqual(af_data['local_as'], 100)
+            self.assertEqual(af_data['route_identifier'], '10.4.1.1')
+
 if __name__ == '__main__':
     unittest.main()

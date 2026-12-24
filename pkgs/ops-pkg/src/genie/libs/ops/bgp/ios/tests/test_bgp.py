@@ -167,6 +167,19 @@ class test_bgp(unittest.TestCase):
         self.assertEqual(bgp.routes_per_peer['instance']['default']['vrf']\
                 ['VRF1']['neighbor']['2.2.2.2']['remote_as'], 65000)
 
+    def test_table_summary_metadata(self):
+        bgp = Bgp(device=self.device, attributes=['table'])
+        bgp.learn()
+
+        self.assertNotIn('_summary_meta', bgp.table)
+        default_afs = bgp.table['instance']['default']['vrf']['default']['address_family']
+        self.assertNotIn('vpnv4 unicast', default_afs)
+        self.assertNotIn('vpnv6 unicast', default_afs)
+        self.assertEqual(default_afs['ipv4 unicast']['local_as'], 65000)
+        self.assertEqual(default_afs['ipv4 unicast']['routing_table_version'], 4)
+        self.assertEqual(default_afs['ipv6 unicast']['local_as'], 65000)
+        self.assertEqual(default_afs['ipv6 unicast']['routing_table_version'], 5)
+
 
 if __name__ == '__main__':
     unittest.main()

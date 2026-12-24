@@ -2667,6 +2667,8 @@ class BgpOutput(object):
                         {'address_family':
                             {'ipv4 unicast':
                                 {'bgp_table_version': 35,
+                                'local_as': 100,
+                                'route_identifier': '10.64.4.4',
                                 'prefixes':
                                     {'10.121.0.0/8':
                                         {'index':
@@ -2763,7 +2765,9 @@ class BgpOutput(object):
                                                 'weight': 0}}}}}}},
                     'default':
                         {'address_family':
-                            {'vpnv4 unicast': {'bgp_table_version': 48},
+                            {'vpnv4 unicast': {'bgp_table_version': 48,
+                                               'local_as': 100,
+                                               'route_identifier': '10.4.1.1'},
                             'vpnv4 unicast RD 100:100':
                                 {'bgp_table_version': 48,
                                 'default_vrf': 'VRF1',
@@ -2811,7 +2815,9 @@ class BgpOutput(object):
                                                 'status_codes': 'None',
                                                 'weight': 32768}}}},
                                 'route_distinguisher': '100:100'},
-                            'vpnv6 unicast': {'bgp_table_version': 41},
+                            'vpnv6 unicast': {'bgp_table_version': 41,
+                                              'local_as': 100,
+                                              'route_identifier': '10.4.1.1'},
                             'vpnv6 unicast RD 100:100':
                                 {'bgp_table_version': 41,
                                 'default_vrf': 'VRF1',
