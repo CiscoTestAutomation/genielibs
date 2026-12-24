@@ -1518,7 +1518,7 @@ class BgpOutput(object):
                                 'bgp_session_transport': {
                                     'connection': {
                                         'last_reset': 'never',
-                                        'state': 'Established',
+                                        'state': 'established',
                                     },
                                     'transport': {
                                         'foreign_host': '2.2.2.2',
@@ -1530,7 +1530,7 @@ class BgpOutput(object):
                                 },
                                 'bgp_version': 4,
                                 'remote_as': 65000,
-                                'session_state': 'Established',
+                                'session_state': 'established',
                                 'shutdown': False,
                             },
                             '2001:2:2:2::2': {
@@ -1563,7 +1563,7 @@ class BgpOutput(object):
                                 'bgp_session_transport': {
                                     'connection': {
                                         'last_reset': 'never',
-                                        'state': 'Established',
+                                        'state': 'established',
                                     },
                                     'transport': {
                                         'foreign_host': '2001:2:2:2::2',
@@ -1575,7 +1575,7 @@ class BgpOutput(object):
                                 },
                                 'bgp_version': 4,
                                 'remote_as': 65000,
-                                'session_state': 'Established',
+                                'session_state': 'established',
                                 'shutdown': False,
                             },
                             '2001:3:3:3::3': {
@@ -1609,7 +1609,7 @@ class BgpOutput(object):
                                 'bgp_session_transport': {
                                     'connection': {
                                         'last_reset': 'never',
-                                        'state': 'Established',
+                                        'state': 'established',
                                     },
                                     'transport': {
                                         'foreign_host': '2001:3:3:3::3',
@@ -1621,7 +1621,7 @@ class BgpOutput(object):
                                 },
                                 'bgp_version': 4,
                                 'remote_as': 65000,
-                                'session_state': 'Established',
+                                'session_state': 'established',
                                 'shutdown': False,
                             },
                             '3.3.3.3': {
@@ -1655,7 +1655,7 @@ class BgpOutput(object):
                                 'bgp_session_transport': {
                                     'connection': {
                                         'last_reset': 'never',
-                                        'state': 'Established',
+                                        'state': 'established',
                                     },
                                     'transport': {
                                         'foreign_host': '3.3.3.3',
@@ -1667,7 +1667,7 @@ class BgpOutput(object):
                                 },
                                 'bgp_version': 4,
                                 'remote_as': 65000,
-                                'session_state': 'Established',
+                                'session_state': 'established',
                                 'shutdown': False,
                             },
                         },
@@ -1733,7 +1733,7 @@ class BgpOutput(object):
                                 'bgp_session_transport': {
                                     'connection': {
                                         'last_reset': 'never',
-                                        'state': 'Established',
+                                        'state': 'established',
                                     },
                                     'transport': {
                                         'foreign_host': '2.2.2.2',
@@ -1745,7 +1745,7 @@ class BgpOutput(object):
                                 },
                                 'bgp_version': 4,
                                 'remote_as': 65000,
-                                'session_state': 'Established',
+                                'session_state': 'established',
                                 'shutdown': False,
                             },
                             '2001:2:2:2::2': {
@@ -1806,7 +1806,7 @@ class BgpOutput(object):
                                 'bgp_session_transport': {
                                     'connection': {
                                         'last_reset': 'never',
-                                        'state': 'Established',
+                                        'state': 'established',
                                     },
                                     'transport': {
                                         'foreign_host': '2001:2:2:2::2',
@@ -1818,7 +1818,7 @@ class BgpOutput(object):
                                 },
                                 'bgp_version': 4,
                                 'remote_as': 65000,
-                                'session_state': 'Established',
+                                'session_state': 'established',
                                 'shutdown': False,
                             },
                             '2001:3:3:3::3': {
@@ -1880,7 +1880,7 @@ class BgpOutput(object):
                                 'bgp_session_transport': {
                                     'connection': {
                                         'last_reset': 'never',
-                                        'state': 'Established',
+                                        'state': 'established',
                                     },
                                     'transport': {
                                         'foreign_host': '2001:3:3:3::3',
@@ -1892,7 +1892,7 @@ class BgpOutput(object):
                                 },
                                 'bgp_version': 4,
                                 'remote_as': 65000,
-                                'session_state': 'Established',
+                                'session_state': 'established',
                                 'shutdown': False,
                             },
                             '3.3.3.3': {
@@ -1954,7 +1954,7 @@ class BgpOutput(object):
                                 'bgp_session_transport': {
                                     'connection': {
                                         'last_reset': 'never',
-                                        'state': 'Established',
+                                        'state': 'established',
                                     },
                                     'transport': {
                                         'foreign_host': '3.3.3.3',
@@ -1966,7 +1966,7 @@ class BgpOutput(object):
                                 },
                                 'bgp_version': 4,
                                 'remote_as': 65000,
-                                'session_state': 'Established',
+                                'session_state': 'established',
                                 'shutdown': False,
                             },
                         },
