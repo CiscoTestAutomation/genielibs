@@ -958,19 +958,18 @@ class Bgp(SuperBgp):
         table_src = '[vrf][(?P<vrf_name>.*)][address_family][(?P<address_family>{change_label_af_name})]'
         table_dest = 'table[instance][default]'+ table_src
 
-        # route_identifier
-        self.add_leaf(cmd=ShowBgpVrfAllAllSummary,
-                      src='[vrf][(?P<vrf_name>.*)][neighbor][?P<neighbor>.*][address_family][(?P<address_family>{change_label_af_name})][route_identifier]',
-                      dest=table_dest+'[route_identifier]',
-                      vrf=vrf,
-                      address_family=address_family)
+        # route_identifier & local_as from ShowBgpVrfAllAllSummary
+        # Stage under table[_summary_meta] and merge only into existing self.table
+        # VRF/AF entries after make() so unmatched AFs do not create phantom entries.
+        table_sum_src = '[vrf][(?P<vrf_name>.*)][neighbor][(?P<neighbor>.*)][address_family][(?P<address_family>{change_label_af_name})]'
+        table_sum_dest = 'table[_summary_meta][vrf][(?P<vrf_name>.*)][address_family][(?P<address_family>{change_label_af_name})]'
 
-        # local_as
-        self.add_leaf(cmd=ShowBgpVrfAllAllSummary,
-                      src='[vrf][(?P<vrf_name>.*)][neighbor][?P<neighbor>.*][address_family][(?P<address_family>{change_label_af_name})][local_as][(?P<local_as>.*)]',
-                      dest=table_dest+'[local_as][(?P<local_as>.*)]',
-                      vrf=vrf,
-                      address_family=address_family)
+        for key in ('route_identifier', 'local_as'):
+            self.add_leaf(cmd=ShowBgpVrfAllAllSummary,
+                          src='{src}[{key}]'.format(src=table_sum_src, key=key),
+                          dest='{dest}[{key}]'.format(dest=table_sum_dest, key=key),
+                          vrf=vrf,
+                          address_family=address_family)
 
         # bgp_table_version
         self.add_leaf(cmd=ShowBgpVrfAllAll,
@@ -1188,6 +1187,31 @@ class Bgp(SuperBgp):
 
         # Make final Ops structure
         self.make(final_call=True)
+
+        if hasattr(self, 'table') and isinstance(self.table, dict):
+            summary_meta = self.table.pop('_summary_meta', None)
+            if isinstance(summary_meta, dict):
+                meta_vrfs = summary_meta.get('vrf', {})
+                table_vrfs = self.table.get('instance', {}).get('default', {}).get('vrf', {})
+                if isinstance(meta_vrfs, dict) and isinstance(table_vrfs, dict):
+                    for vrf_name, vrf_data in table_vrfs.items():
+                        if not isinstance(vrf_data, dict):
+                            continue
+                        table_afs = vrf_data.get('address_family', {})
+                        meta_afs = meta_vrfs.get(vrf_name, {}).get('address_family', {})
+                        if not isinstance(table_afs, dict) or not isinstance(meta_afs, dict):
+                            continue
+                        for af_name, af_data in table_afs.items():
+                            if not isinstance(af_data, dict) or af_name not in meta_afs:
+                                continue
+                            meta_af = meta_afs[af_name]
+                            if not isinstance(meta_af, dict):
+                                continue
+                            for key in ('route_identifier', 'local_as'):
+                                if key in meta_af and key not in af_data:
+                                    af_data[key] = meta_af[key]
+            if not self.table:
+                del self.table
 
         # Delete unnecessary keys
         try:
