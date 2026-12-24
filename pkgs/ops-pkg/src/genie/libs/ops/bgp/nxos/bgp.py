@@ -1056,6 +1056,13 @@ class Bgp(SuperBgp):
                       vrf=vrf,
                       address_family=address_family)
 
+        # path
+        self.add_leaf(cmd=ShowBgpVrfAllAll,
+                      src=table_src+idx_src+'[path]',
+                      dest=table_dest+idx_dest+'[path]',
+                      vrf=vrf,
+                      address_family=address_family)
+
         # ext_community - N/A
         # mpls_labels_inout - N/A
         # originator - N/A

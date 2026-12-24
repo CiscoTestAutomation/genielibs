@@ -653,6 +653,12 @@ class Bgp(SuperBgp):
                       dest=prefix_dest + '[prefixes][(?P<prefix>.*)][index][(?P<index>.*)][{key}]'.format(key=key),
                           vrf=vrf, address_family=af)
 
+        # path (AS-Path normalized from ShowBgpAllDetail route_info)
+        self.add_leaf(cmd='show bgp all detail',
+                      src=prefix_src + '[index][(?P<index>.*)][route_info]',
+                      dest=prefix_dest + '[prefixes][(?P<prefix>.*)][index][(?P<index>.*)][path]',
+                      vrf=vrf, address_family=af)
+
         # cluster_id - N/A
         # mpls_labels_inout - N/A
         # cluster_list - N/A
@@ -826,6 +832,40 @@ class Bgp(SuperBgp):
 
         # Make final Ops structure
         self.make(final_call=True)
+
+        if hasattr(self, 'table') and isinstance(self.table, dict):
+            # Normalize AS-Path in table: strip whitespace and omit IOS-XE 'Local'
+            # placeholder so empty AS-Path entries match IOS-XR and NX-OS Ops
+            vrfs = self.table.get('instance', {}).get('default', {}).get('vrf', {})
+            if isinstance(vrfs, dict):
+                for vrf_data in vrfs.values():
+                    if not isinstance(vrf_data, dict):
+                        continue
+                    afs = vrf_data.get('address_family', {})
+                    if not isinstance(afs, dict):
+                        continue
+                    for af_data in afs.values():
+                        if not isinstance(af_data, dict):
+                            continue
+                        prefixes = af_data.get('prefixes', {})
+                        if not isinstance(prefixes, dict):
+                            continue
+                        for pfx_data in prefixes.values():
+                            if not isinstance(pfx_data, dict):
+                                continue
+                            indices = pfx_data.get('index', {})
+                            if not isinstance(indices, dict):
+                                continue
+                            for idx_data in indices.values():
+                                if not isinstance(idx_data, dict) or 'path' not in idx_data:
+                                    continue
+                                path_val = idx_data['path']
+                                if isinstance(path_val, str):
+                                    path_val = path_val.strip()
+                                    if not path_val or path_val.lower() == 'local':
+                                        del idx_data['path']
+                                    else:
+                                        idx_data['path'] = path_val
 
         if hasattr (self, 'routes_per_peer'):
             # Removing 'path_type' from the ops structure

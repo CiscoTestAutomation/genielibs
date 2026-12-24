@@ -1,4 +1,5 @@
 # Python
+import copy
 import unittest
 from unittest.mock import Mock
 
@@ -224,6 +225,28 @@ class test_bgp(unittest.TestCase):
 
         # Learn the feature
         bgp.learn()
+
+    def test_table_as_path(self):
+        show_bgp_vrf_all_all = copy.deepcopy(BgpOutput.ShowBgpVrfAllAll)
+        target_indices = show_bgp_vrf_all_all['vrf']['VRF1']['address_family'][
+            'ipv4 unicast']['prefixes']['10.121.0.0/8']['index']
+        target_indices[2]['path'] = '65100 65001'
+        target_indices[3]['path'] = '200 33299 {27016}'
+
+        bgp = Bgp(device=self.device, attributes=['table'])
+        bgp.maker.outputs[ShowBgpVrfAllAll] = {
+            "{'address_family':'all','vrf':'all'}": show_bgp_vrf_all_all
+        }
+        bgp.maker.outputs[ShowBgpVrfAllAllSummary] = {
+            "{'address_family':'all','vrf':'all'}": BgpOutput.ShowBgpVrfAllAllSummary
+        }
+        bgp.learn()
+
+        indices = bgp.table['instance']['default']['vrf']['VRF1'][
+            'address_family']['ipv4 unicast']['prefixes']['10.121.0.0/8']['index']
+        self.assertNotIn('path', indices[1])
+        self.assertEqual(indices[2]['path'], '65100 65001')
+        self.assertEqual(indices[3]['path'], '200 33299 {27016}')
 
 if __name__ == '__main__':
     unittest.main()

@@ -169,6 +169,31 @@ class test_bgp(unittest.TestCase):
         self.assertEqual(bgp.routes_per_peer['instance']['default']['vrf']\
                 ['VRF1']['neighbor']['2.2.2.2']['remote_as'], 65000)
 
+    def test_table_as_path(self):
+        orig = outputs['show bgp all detail']
+        modified = orig.replace(
+            'Local\n            2.2.2.2 (metric 10752)',
+            '65100 65001\n            2.2.2.2 (metric 10752)',
+            1,
+        )
+        modified = modified.replace(
+            'Local\n            3.3.3.3 (metric 2570240)',
+            '200 33299 {27016}\n            3.3.3.3 (metric 2570240)',
+            1,
+        )
+        outputs['show bgp all detail'] = modified
+        try:
+            bgp = Bgp(device=self.device, attributes=['table'])
+            bgp.learn()
+        finally:
+            outputs['show bgp all detail'] = orig
+
+        prefixes = bgp.table['instance']['default']['vrf']['default'][
+            'address_family']['ipv4 unicast']['prefixes']
+        self.assertNotIn('path', prefixes['1.1.1.1/32']['index'][1])
+        self.assertEqual(prefixes['2.2.2.2/32']['index'][1]['path'], '65100 65001')
+        self.assertEqual(prefixes['3.3.3.3/32']['index'][1]['path'], '200 33299 {27016}')
+
 
 if __name__ == '__main__':
     unittest.main()
