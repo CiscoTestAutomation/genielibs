@@ -29,6 +29,11 @@ class Bgp(SuperBgp):
         # self.neighbors = item.keys()
         return list(item.keys())
 
+    def to_int(self, item):
+        if isinstance(item, str) and item.strip().isdigit():
+            return int(item.strip())
+        return item
+
     def learn(self, instance='all', vrf='all', address_family='', neighbor=''):
         '''Learn BGP Ops'''
 
@@ -438,22 +443,35 @@ class Bgp(SuperBgp):
             tbl_src = '[instance][(?P<instance>.*)][vrf][(?P<vrf>.*)][address_family][(?P<address_family>.*)]'
             tbl_dest = 'table[instance][(?P<instance>.*)][vrf][(?P<vrf>.*)][address_family][(?P<address_family>.*)]'
 
-            table_keys = ['route_distinguisher', 'default_vrf',\
-                          'route_identifier', 'local_as',\
-                          'bgp_table_version', 'prefixes']
+            table_keys = ['route_distinguisher', 'default_vrf',
+                          'route_identifier', 'local_as',
+                          'bgp_table_version']
 
             for key in table_keys:
-
-                # set key values
-                src_key = dest_key = key
-
-                if key == 'prefixes':
-                    src_key = 'prefix'
-
                 self.add_leaf(cmd=ShowBgpInstanceAllAll,
-                              src='{tbl_src}[{src_key}]'.format(tbl_src=tbl_src,src_key=src_key),
-                              dest='{tbl_dest}[{dest_key}]'.format(tbl_dest=tbl_dest,dest_key=dest_key),
+                              src='{tbl_src}[{key}]'.format(tbl_src=tbl_src, key=key),
+                              dest='{tbl_dest}[{key}]'.format(tbl_dest=tbl_dest, key=key),
                               vrf_type=vrf_type, vrf=vrf, instance=instance, address_family=address_family)
+
+            # prefixes -> index
+            idx_src = tbl_src + '[prefix][(?P<prefix>.*)][index][(?P<index>.*)]'
+            idx_dest = tbl_dest + '[prefixes][(?P<prefix>.*)][index][(?P<index>.*)]'
+
+            index_keys = ['next_hop', 'status_codes', 'metric',
+                          'weight', 'path', 'origin_codes']
+
+            for key in index_keys:
+                self.add_leaf(cmd=ShowBgpInstanceAllAll,
+                              src='{idx_src}[{key}]'.format(idx_src=idx_src, key=key),
+                              dest='{idx_dest}[{key}]'.format(idx_dest=idx_dest, key=key),
+                              vrf_type=vrf_type, vrf=vrf, instance=instance, address_family=address_family)
+
+            # localpref (normalized from ShowBgpInstanceAllAll locprf to match IOS-XE and NX-OS)
+            self.add_leaf(cmd=ShowBgpInstanceAllAll,
+                          src=idx_src + '[locprf]',
+                          dest=idx_dest + '[localpref]',
+                          vrf_type=vrf_type, vrf=vrf, instance=instance, address_family=address_family,
+                          action=self.to_int)
 
             # paths - N/A
 
