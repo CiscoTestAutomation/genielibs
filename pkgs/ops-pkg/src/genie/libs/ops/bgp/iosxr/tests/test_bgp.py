@@ -207,6 +207,30 @@ class test_bgp(unittest.TestCase):
         # bgp.info - protocol_state
         self.assertEqual(bgp.info['instance']['default']['protocol_state'], 'RUNNING')
 
+    def test_table_localpref_normalization(self):
+        orig = outputs['show bgp instance all all all']
+        modified = orig.replace('2219    100      0 400', '2219    200      0 400', 1)
+        self.assertNotEqual(orig, modified)
+        outputs['show bgp instance all all all'] = modified
+        try:
+            bgp = Bgp(device=self.device, attributes=['table'])
+            bgp.learn()
+        finally:
+            outputs['show bgp instance all all all'] = orig
+
+        seen_localprefs = set()
+        for inst_data in bgp.table['instance'].values():
+            for vrf_data in inst_data.get('vrf', {}).values():
+                for af_data in vrf_data.get('address_family', {}).values():
+                    for pfx_data in af_data.get('prefixes', {}).values():
+                        for idx_data in pfx_data.get('index', {}).values():
+                            self.assertNotIn('locprf', idx_data)
+                            if 'localpref' in idx_data:
+                                self.assertIsInstance(idx_data['localpref'], int)
+                                seen_localprefs.add(idx_data['localpref'])
+
+        self.assertTrue({100, 200}.issubset(seen_localprefs))
+
 
 if __name__ == '__main__':
     unittest.main()
